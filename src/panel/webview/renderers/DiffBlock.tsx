@@ -1,6 +1,9 @@
 import React from "react"
 import { highlightCode } from "./CodeBlock"
 
+type ParsedDiffRow = { type: string; text: string; oldLine?: number; newLine?: number; marker: string }
+type SplitDiffRow = { left: string; right: string; leftType: string; rightType: string; leftLine?: number; rightLine?: number; leftMarker: string; rightMarker: string }
+
 export function DiffBlock({ value, mode = "unified" }: { value: string; mode?: "unified" | "split" }) {
   return <DiffBlockImpl value={value} mode={mode} />
 }
@@ -25,16 +28,22 @@ function DiffBlockImpl({ value, mode, windowed = false, filePath }: { value: str
   return (
     <div className={`oc-diffBlock${windowed ? " is-window" : ""}`}>
       {rows.map((row, index) => (
-        <div key={`${index}:${row.oldLine ?? ""}:${row.newLine ?? ""}:${row.marker}:${row.text}`} className={diffRowClass(row.type)}>
-          <span className="oc-diffLineNo">{formatDiffLineNumber(row.oldLine)}</span>
-          <span className="oc-diffLineNo">{formatDiffLineNumber(row.newLine)}</span>
-          <span className="oc-diffLineMarker">{row.marker}</span>
-          <DiffCodeText text={row.text} language={language} />
-        </div>
+        <DiffRow key={`${index}:${row.oldLine ?? ""}:${row.newLine ?? ""}:${row.marker}:${row.text}`} row={row} language={language} />
       ))}
     </div>
   )
 }
+
+const DiffRow = React.memo(function DiffRow({ row, language }: { row: ParsedDiffRow; language: string }) {
+  return (
+    <div className={diffRowClass(row.type)}>
+      <span className="oc-diffLineNo">{formatDiffLineNumber(row.oldLine)}</span>
+      <span className="oc-diffLineNo">{formatDiffLineNumber(row.newLine)}</span>
+      <span className="oc-diffLineMarker">{row.marker}</span>
+      <DiffCodeText text={row.text} language={language} />
+    </div>
+  )
+})
 
 function SplitDiffBlock({ value, windowed = false, filePath }: { value: string; windowed?: boolean; filePath?: string }) {
   const rows = React.useMemo(() => splitDiffRows(value), [value])
@@ -43,23 +52,29 @@ function SplitDiffBlock({ value, windowed = false, filePath }: { value: string; 
     <div className={`oc-splitDiff${windowed ? " is-window" : ""}`}>
       <div className="oc-splitDiffBody">
         {rows.map((row, index) => (
-          <React.Fragment key={`${index}:${row.left}:${row.right}`}>
-            <div className={splitDiffClass(row.leftType)}>
-              <span className="oc-diffLineNo">{formatDiffLineNumber(row.leftLine)}</span>
-              <span className="oc-diffLineMarker">{row.leftMarker}</span>
-              <DiffCodeText text={row.left} language={language} />
-            </div>
-            <div className={splitDiffClass(row.rightType)}>
-              <span className="oc-diffLineNo">{formatDiffLineNumber(row.rightLine)}</span>
-              <span className="oc-diffLineMarker">{row.rightMarker}</span>
-              <DiffCodeText text={row.right} language={language} />
-            </div>
-          </React.Fragment>
+          <SplitDiffRow key={`${index}:${row.left}:${row.right}`} row={row} language={language} />
         ))}
       </div>
     </div>
   )
 }
+
+const SplitDiffRow = React.memo(function SplitDiffRow({ row, language }: { row: SplitDiffRow; language: string }) {
+  return (
+    <React.Fragment>
+      <div className={splitDiffClass(row.leftType)}>
+        <span className="oc-diffLineNo">{formatDiffLineNumber(row.leftLine)}</span>
+        <span className="oc-diffLineMarker">{row.leftMarker}</span>
+        <DiffCodeText text={row.left} language={language} />
+      </div>
+      <div className={splitDiffClass(row.rightType)}>
+        <span className="oc-diffLineNo">{formatDiffLineNumber(row.rightLine)}</span>
+        <span className="oc-diffLineMarker">{row.rightMarker}</span>
+        <DiffCodeText text={row.right} language={language} />
+      </div>
+    </React.Fragment>
+  )
+})
 
 function DiffCodeText({ text, language }: { text: string; language: string }) {
   const html = React.useMemo(() => highlightCode(text || " ", language), [language, text])

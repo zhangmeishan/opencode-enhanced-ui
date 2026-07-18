@@ -258,6 +258,33 @@ export function App() {
     transcriptHistoryArmedRef.current = true
   }, [transcriptSessionKey])
 
+  const cachedLineHeightRef = React.useRef<number>(0)
+
+  React.useEffect(() => {
+    const node = timelineRef.current
+    if (!node) {
+      return
+    }
+
+    const updateLineHeight = () => {
+      const lineHeight = Number.parseFloat(window.getComputedStyle(node).lineHeight || "")
+      if (lineHeight > 0) {
+        cachedLineHeightRef.current = lineHeight
+      }
+    }
+
+    updateLineHeight()
+
+    const observer = new ResizeObserver(() => {
+      updateLineHeight()
+    })
+    observer.observe(node)
+
+    return () => {
+      observer.disconnect()
+    }
+  }, [])
+
   React.useEffect(() => {
     const node = timelineRef.current
     if (!node) {
@@ -265,7 +292,8 @@ export function App() {
     }
 
     const handleScroll = () => {
-      const threshold = transcriptHistoryScrollThreshold(Number.parseFloat(window.getComputedStyle(node).lineHeight || ""))
+      const lineHeight = cachedLineHeightRef.current || 20
+      const threshold = transcriptHistoryScrollThreshold(lineHeight)
       if (node.scrollTop > threshold) {
         transcriptHistoryArmedRef.current = true
         return
@@ -292,7 +320,7 @@ export function App() {
       }
     }
 
-    node.addEventListener("scroll", handleScroll)
+    node.addEventListener("scroll", handleScroll, { passive: true })
     return () => node.removeEventListener("scroll", handleScroll)
   }, [loadEarlierMessages, loadingEarlierMessages, renderEarlierMessages, transcriptHistoryMode])
 

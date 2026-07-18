@@ -451,6 +451,14 @@ function isStreamingTextPart(part: SessionMessage["parts"][number]): part is Ext
 }
 
 function deepEqual(left: unknown, right: unknown): boolean {
+  return deepEqualWithDepth(left, right, 0, new Set())
+}
+
+function deepEqualWithDepth(left: unknown, right: unknown, depth: number, seen: Set<unknown>): boolean {
+  if (depth > 50) {
+    return false
+  }
+
   if (left === right) {
     return true
   }
@@ -464,18 +472,26 @@ function deepEqual(left: unknown, right: unknown): boolean {
     return false
   }
 
+  if (seen.has(left) || seen.has(right)) {
+    return left === right
+  }
+
   if (Array.isArray(left) || Array.isArray(right)) {
     if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
       return false
     }
+    seen.add(left)
+    seen.add(right)
     for (let index = 0; index < left.length; index += 1) {
-      if (!deepEqual(left[index], right[index])) {
+      if (!deepEqualWithDepth(left[index], right[index], depth + 1, seen)) {
         return false
       }
     }
     return true
   }
 
+  seen.add(left)
+  seen.add(right)
   const leftEntries = Object.entries(left)
   const rightEntries = Object.entries(right)
   if (leftEntries.length !== rightEntries.length) {
@@ -483,7 +499,7 @@ function deepEqual(left: unknown, right: unknown): boolean {
   }
 
   for (const [key, value] of leftEntries) {
-    if (!deepEqual(value, (right as Record<string, unknown>)[key])) {
+    if (!deepEqualWithDepth(value, (right as Record<string, unknown>)[key], depth + 1, seen)) {
       return false
     }
   }

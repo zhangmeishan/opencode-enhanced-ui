@@ -354,30 +354,28 @@ function removePartFromChildren(children: Record<string, SessionMessage[]>, mess
 }
 
 function appendDelta(messages: SessionMessage[], messageID: string, partID: string, field: string, delta: string) {
-  return messages.map((item) => {
-    if (item.info.id !== messageID) {
-      return item
-    }
+  const msgIdx = messages.findIndex((item) => item.info.id === messageID)
+  if (msgIdx < 0) {
+    return messages
+  }
 
-    return {
-      ...item,
-      parts: item.parts.map((part) => {
-        if (part.id !== partID) {
-          return part
-        }
+  const message = messages[msgIdx]
+  const partIdx = message.parts.findIndex((part) => part.id === partID)
+  if (partIdx < 0) {
+    return messages
+  }
 
-        const current = part[field as keyof MessagePart]
-        if (typeof current !== "string") {
-          return part
-        }
+  const part = message.parts[partIdx]
+  const current = part[field as keyof MessagePart]
+  if (typeof current !== "string") {
+    return messages
+  }
 
-        return {
-          ...part,
-          [field]: current + delta,
-        }
-      }),
-    }
-  })
+  const nextParts = message.parts.slice()
+  nextParts[partIdx] = { ...part, [field]: current + delta }
+  const next = messages.slice()
+  next[msgIdx] = { ...message, parts: nextParts }
+  return next
 }
 
 function sortMessages(messages: SessionMessage[]) {

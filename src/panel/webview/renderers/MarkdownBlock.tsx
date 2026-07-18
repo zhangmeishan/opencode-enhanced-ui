@@ -21,7 +21,7 @@ export function MarkdownBlock({ fileRefStatus, onOpenFile, onResolveFileRefs, co
     return () => window.removeEventListener("oc-file-refs-updated", sync)
   }, [fileRefStatus, html, onResolveFileRefs])
 
-  return <div ref={rootRef} className={`oc-markdown${className ? ` ${className}` : ""}`} dangerouslySetInnerHTML={{ __html: html }} onClick={(event) => {
+  const handleClick = React.useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target
     if (!(target instanceof Element)) {
       return
@@ -71,7 +71,9 @@ export function MarkdownBlock({ fileRefStatus, onOpenFile, onResolveFileRefs, co
       copyTipTimers.delete(button)
     }, 1200))
     void copyText(value)
-  }} />
+  }, [fileRefStatus, onOpenFile])
+
+  return <div ref={rootRef} className={`oc-markdown${className ? ` ${className}` : ""}`} dangerouslySetInnerHTML={{ __html: html }} onClick={handleClick} />
 }
 
 function createMarkdown() {
