@@ -1,13 +1,13 @@
 import * as vscode from "vscode"
 import { postToWebview } from "../bridge/host"
 import type { HostMessage, SessionPanelRef, SessionSnapshot, WebviewMessage } from "../bridge/types"
-import { affectsDisplaySettings } from "../core/settings"
+import { affectsDisplaySettings, updatePanelColorScheme, updatePanelTheme } from "../core/settings"
 import { EventHub } from "../core/events"
 import type { SessionEvent } from "../core/sdk"
 import { WorkspaceManager } from "../core/workspace"
 import { FocusedSessionStore } from "./focused"
 import { sessionPanelHtml } from "../panel/html"
-import { buildSessionSnapshot, patch } from "../panel/provider/snapshot"
+import { buildSessionSnapshot, DEFAULT_SESSION_MESSAGE_LIMIT, patch } from "../panel/provider/snapshot"
 import { needsRefresh, reduce } from "../panel/provider/reducer"
 import { providerAuthAction, rejectQuestion, replyPermission, replyQuestion, runComposerAction, runMcpAction, runShellCommand, runSlashCommand, submit, type PanelActionState } from "../panel/provider/actions"
 import { openFile, resolveFileRefs, searchFiles } from "../panel/provider/files"
@@ -22,6 +22,7 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
   private current: SessionSnapshot | undefined
   private currentRef: SessionPanelRef | undefined
   private refreshSeq = 0
+  private messageLimit = DEFAULT_SESSION_MESSAGE_LIMIT
   private deferredDirty = {
     sessionStatus: false,
     permissions: false,
@@ -106,6 +107,7 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
     this.deferredDirty = { sessionStatus: false, permissions: false, questions: false }
     this.state.run += 1
     this.state.pendingSubmitCount = 0
+    this.messageLimit = DEFAULT_SESSION_MESSAGE_LIMIT
 
     if (this.view) {
       this.view.webview.html = sessionPanelHtml(this.view.webview, this.extensionUri, ref)
@@ -197,6 +199,29 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
       return
     }
 
+    if (message?.type === "newSessionInPlace") {
+      void vscode.commands.executeCommand("opencode-ui.newSessionInPlace", this.currentRef)
+      return
+    }
+
+    if (message?.type === "requestSessionPicker") {
+      void this.postSessionPicker()
+      return
+    }
+
+    if (message?.type === "switchSessionInPlace") {
+      void vscode.commands.executeCommand("opencode-ui.switchSessionInPlace", this.currentRef, message.sessionID)
+      return
+    }
+
+    if (message?.type === "sessionPickerAction") {
+      void (async () => {
+        await vscode.commands.executeCommand("opencode-ui.sessionPickerAction", this.currentRef, message.sessionID, message.action)
+        await this.postSessionPicker()
+      })()
+      return
+    }
+
     if (message?.type === "openFile") {
       void openFile(this.currentRef, message.filePath, message.line)
       return
@@ -237,6 +262,31 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
 
     if (message?.type === "composerAction") {
       void runComposerAction(this.actionContext(), message.action, message.model)
+      return
+    }
+
+    if (message?.type === "updatePanelTheme") {
+      void updatePanelTheme(message.theme)
+      return
+    }
+
+    if (message?.type === "updatePanelColorScheme") {
+      void updatePanelColorScheme(message.colorScheme)
+      return
+    }
+
+    if (message?.type === "messageAction") {
+      if (message.action === "undoUserMessage") {
+        void runComposerAction(this.actionContext(), "undoSession", undefined, message.messageID)
+      } else if (message.action === "forkUserMessage") {
+        void vscode.commands.executeCommand("opencode-ui.forkSessionMessage", this.currentRef, message.messageID)
+      }
+      return
+    }
+
+    if (message?.type === "loadEarlierMessages") {
+      this.messageLimit += DEFAULT_SESSION_MESSAGE_LIMIT
+      void this.push(true, "webview:loadEarlierMessages")
       return
     }
 
@@ -286,6 +336,7 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
         this.log(message)
       },
       isSubmitting: () => this.isSubmitting(),
+      messageLimit: this.messageLimit,
     })
 
     if (this.state.disposed || this.refreshSeq !== seq || !sameRef(this.currentRef, ref)) {
@@ -314,6 +365,8 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
           mcp: deferred.mcp,
           mcpResources: deferred.mcpResources,
           lsp: deferred.lsp,
+          providerAuth: deferred.providerAuth,
+          formatter: deferred.formatter,
           commands: deferred.commands,
         }
         this.current = patch({
@@ -409,6 +462,8 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
       mcp: this.current.mcp,
       mcpResources: this.current.mcpResources,
       lsp: this.current.lsp,
+      providerAuth: this.current.providerAuth,
+      formatter: this.current.formatter,
       commands: this.current.commands,
     })
   }
@@ -429,6 +484,20 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
 
   private isSubmitting() {
     return this.state.pendingSubmitCount > 0
+  }
+
+  private async postSessionPicker() {
+    if (!this.currentRef || !this.view) {
+      return
+    }
+    const payload = await vscode.commands.executeCommand<Extract<HostMessage, { type: "sessionPicker" }>["payload"] | undefined>(
+      "opencode-ui.getSessionPickerPayload",
+      this.currentRef,
+      this.current?.relatedSessionIds ?? [this.currentRef.sessionId],
+    )
+    if (payload) {
+      await postToWebview(this.view.webview, { type: "sessionPicker", payload })
+    }
   }
 
   private actionContext() {

@@ -21,6 +21,7 @@ type InflightRefresh = {
 }
 
 export class SessionStore implements vscode.Disposable {
+  private readonly bag: vscode.Disposable[] = []
   private seen = new Set<string>()
   private inflightRefresh = new Map<string, InflightRefresh>()
   private refreshRev = new Map<string, number>()
@@ -35,13 +36,13 @@ export class SessionStore implements vscode.Disposable {
     private events: EventHub,
     private out: vscode.OutputChannel,
   ) {
-    this.mgr.onDidChange(() => {
+    this.bag.push(this.mgr.onDidChange(() => {
       void this.sync()
-    })
+    }))
 
-    this.events.onDidEvent((item) => {
+    this.bag.push(this.events.onDidEvent((item) => {
       this.handleEvent(item.workspaceId, item.event)
-    })
+    }))
   }
 
   list(workspaceId: string) {
@@ -148,7 +149,10 @@ export class SessionStore implements vscode.Disposable {
     }
   }
 
-  dispose() {}
+  dispose() {
+    vscode.Disposable.from(...this.bag).dispose()
+    this.bag.length = 0
+  }
 
   private handleEvent(workspaceId: string, event: SessionEvent) {
     const rt = this.mgr.get(workspaceId)

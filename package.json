@@ -4,8 +4,8 @@
   "displayName": "OpenCode Enhanced UI",
   "description": "VS Code enhanced UI for opencode",
   "private": true,
-  "version": "0.2.2",
-  "publisher": "LanTingxin",
+  "version": "0.2.6",
+  "publisher": "meishan",
   "icon": "images/logo.png",
   "license": "MIT",
   "repository": {
@@ -112,19 +112,28 @@
     "webdriverio": "^9.27.0"
   },
   "contributes": {
+    "icons": {
+      "opencode-ui-logo": {
+        "description": "OpenCode OC logo",
+        "default": {
+          "fontPath": "images/activity.woff",
+          "fontCharacter": "\\E001"
+        }
+      }
+    },
     "viewsContainers": {
       "activitybar": [
         {
           "id": "opencode-ui",
           "title": "OpenCode",
-          "icon": "images/activity.png"
+          "icon": "$(opencode-ui-logo)"
         }
       ],
       "secondarySidebar": [
         {
           "id": "opencode-ui-secondary",
           "title": "OpenCode",
-          "icon": "images/activity.png"
+          "icon": "$(opencode-ui-logo)"
         }
       ]
     },

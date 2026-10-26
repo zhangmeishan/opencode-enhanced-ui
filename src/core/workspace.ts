@@ -175,6 +175,10 @@ export class WorkspaceManager implements vscode.Disposable {
       }
       startup.dispose()
       rt.sdk = await client(url, dir)
+      if (this.state.get(id) !== rt || rt.state !== "starting" || rt.proc?.exitCode !== null || rt.proc?.signalCode !== null) {
+        rt.sdk = undefined
+        return this.state.get(id)
+      }
       rt.state = "ready"
       rt.err = undefined
       this.log(rt, `server ready on ${hostLabel(folder)}`)

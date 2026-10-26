@@ -393,6 +393,28 @@
   min-width: 0;
 }
 
+.oc-composerAgentToggle {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.oc-composerAgentToggle:hover,
+.oc-composerAgentToggle:focus-visible {
+  text-decoration: underline;
+}
+
+.oc-composerAgentToggle:disabled {
+  cursor: default;
+}
+
 .oc-contextButtonWrap {
   position: relative;
   display: inline-flex;
@@ -1716,4 +1738,3 @@
     transform: translateY(0) scale(1);
   }
 }
-

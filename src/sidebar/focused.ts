@@ -35,6 +35,7 @@ const idleState: FocusedSessionState = {
 }
 
 export class FocusedSessionStore implements vscode.Disposable {
+  private readonly bag: vscode.Disposable[] = []
   private readonly change = new vscode.EventEmitter<void>()
   private state: FocusedSessionState = idleState
   private run = 0
@@ -50,7 +51,7 @@ export class FocusedSessionStore implements vscode.Disposable {
     private events: EventHub,
     private out: vscode.OutputChannel,
   ) {
-    this.panels.onDidChangeActiveSession((ref) => {
+    this.bag.push(this.panels.onDidChangeActiveSession((ref) => {
       if (sameRef(ref, this.ignoredNextActiveRef)) {
         this.ignoredNextActiveRef = undefined
         void this.focus(this.resolveRef())
@@ -63,13 +64,13 @@ export class FocusedSessionStore implements vscode.Disposable {
         this.selectedRef = ref
       }
       void this.focus(this.resolveRef())
-    })
+    }))
 
-    this.events.onDidEvent((item) => {
+    this.bag.push(this.events.onDidEvent((item) => {
       void this.handle(item.workspaceId, item.event)
-    })
+    }))
 
-    this.mgr.onDidChange(() => {
+    this.bag.push(this.mgr.onDidChange(() => {
       const ref = this.state.ref
       if (!ref) {
         return
@@ -94,7 +95,7 @@ export class FocusedSessionStore implements vscode.Disposable {
           childMessages: {},
         })
       }
-    })
+    }))
 
     this.activeRef = this.panels.activeSession()
     if (this.activeRef) {
@@ -118,6 +119,8 @@ export class FocusedSessionStore implements vscode.Disposable {
   }
 
   dispose() {
+    vscode.Disposable.from(...this.bag).dispose()
+    this.bag.length = 0
     this.change.dispose()
   }
 

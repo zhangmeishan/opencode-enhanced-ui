@@ -57,32 +57,36 @@ export async function buildSessionSnapshot({ ref, mgr, log, isSubmitting, messag
     }
   }
 
+  const sdk = rt.sdk
+
   try {
     const [sessionRes, rootMessageRes, todoRes, diffRes, configRes, configProvidersRes, agentRes, providerRes, skillCatalog] = await Promise.all([
-      rt.sdk.session.get({
+      sdk.session.get({
         sessionID: ref.sessionId,
         directory: rt.dir,
       }),
-      rt.sdk.session.messages({
+      sdk.session.messages({
         sessionID: ref.sessionId,
         directory: rt.dir,
         limit: messageLimit,
       }),
-      rt.sdk.session.todo({
-        sessionID: ref.sessionId,
-        directory: rt.dir,
-      }),
-      rt.sdk.session.diff({
-        sessionID: ref.sessionId,
-        directory: rt.dir,
-      }),
-      configInfo(rt.sdk, rt.dir),
-      configProviders(rt.sdk, rt.dir),
-      agentInfo(rt.sdk, rt.dir),
-      rt.sdk.provider.list({
-        directory: rt.dir,
-      }),
-      loadSkillCatalog(rt.dir, rt.sdk),
+      safeSnapshotCall(
+        () => sdk.session.todo({ sessionID: ref.sessionId, directory: rt.dir }),
+        { data: [] } as never,
+        log,
+        "session todo",
+      ),
+      safeSnapshotCall(
+        () => sdk.session.diff({ sessionID: ref.sessionId, directory: rt.dir }),
+        { data: [] } as never,
+        log,
+        "session diff",
+      ),
+      safeSnapshotCall(() => configInfo(sdk, rt.dir), { data: undefined } as never, log, "config"),
+      safeSnapshotCall(() => configProviders(sdk, rt.dir), { data: undefined } as never, log, "config providers"),
+      safeSnapshotCall(() => agentInfo(sdk, rt.dir), { data: undefined } as never, log, "agent list"),
+      safeSnapshotCall(() => sdk.provider.list({ directory: rt.dir }), { data: undefined } as never, log, "provider list"),
+      loadSkillCatalog(rt.dir, sdk),
     ])
 
     const session = sessionRes.data
@@ -94,13 +98,28 @@ export async function buildSessionSnapshot({ ref, mgr, log, isSubmitting, messag
     }
 
     syncTrackedSession(rt.sessions, rt.sessionStatuses, session)
-    const tree = await sessionTree(rt.sdk, rt.dir, session)
+    const tree = await safeSnapshotCall(
+      () => sessionTree(sdk, rt.dir, session),
+      {
+        sessions: [session],
+        navSessions: [session],
+        relatedSessionIds: [session.id],
+        requestSessionIds: [session.id],
+      },
+      log,
+      "session tree",
+    )
     const rootMessages = rootMessageRes.data ?? []
-    const [messages, childMessages, childHasEarlier] = await relatedMessages(rt.sdk, rt.dir, session.id, tree.relatedSessionIds, rootMessages, messageLimit)
+    const [messages, childMessages, childHasEarlier] = await safeSnapshotCall(
+      () => relatedMessages(sdk, rt.dir, session.id, tree.relatedSessionIds, rootMessages, messageLimit),
+      [sortMessages(rootMessages), {}, false] as [SessionMessage[], Record<string, SessionMessage[]>, boolean],
+      log,
+      "related messages",
+    )
     const childSessions = relatedSessionMap(tree.sessions, session.id, tree.relatedSessionIds)
     const navigation = nav(session, tree.navSessions)
     const agents = agentList(agentRes.data)
-    const defaultAgent = defaultAgentName(agentRes.data)
+    const defaultAgent = defaultAgentName(agentRes.data, configRes.data?.default_agent)
     const providers = providerSnapshot(configProvidersRes.data, providerRes.data)
     const defaults = providerDefaults(configProvidersRes.data, providerRes.data)
     const configuredModel = parseModelRef(configRes.data?.model)
@@ -155,10 +174,11 @@ export async function buildSessionSnapshot({ ref, mgr, log, isSubmitting, messag
     return {
       snapshot,
       deferred: loadDeferredSnapshot({
-        sdk: rt.sdk,
+        sdk,
         dir: rt.dir,
         sessionId: ref.sessionId,
         requestSessionIds: tree.requestSessionIds,
+        log,
       }),
     }
   } catch (err) {
@@ -174,36 +194,24 @@ async function loadDeferredSnapshot({
   dir,
   sessionId,
   requestSessionIds,
+  log,
 }: {
   sdk: Client
   dir: string
   sessionId: string
   requestSessionIds: string[]
+  log: (message: string) => void
 }) {
   const [statusRes, permissionRes, questionRes, providerAuthRes, mcpRes, resourceRes, lspRes, formatterRes, commandRes] = await Promise.all([
-    sdk.session.status({
-      directory: dir,
-    }),
-    sdk.permission.list({
-      directory: dir,
-    }),
-    sdk.question.list({
-      directory: dir,
-    }),
-    sdk.provider.auth({
-      directory: dir,
-    }),
-    sdk.mcp.status({
-      directory: dir,
-    }),
-    experimentalResources(sdk, dir),
-    sdk.lsp.status({
-      directory: dir,
-    }),
-    sdk.formatter.status({
-      directory: dir,
-    }),
-    commandList(sdk, dir),
+    safeSnapshotCall(() => sdk.session.status({ directory: dir }), { data: {} } as never, log, "session status"),
+    safeSnapshotCall(() => sdk.permission.list({ directory: dir }), { data: [] } as never, log, "permissions"),
+    safeSnapshotCall(() => sdk.question.list({ directory: dir }), { data: [] } as never, log, "questions"),
+    safeSnapshotCall(() => sdk.provider.auth({ directory: dir }), { data: {} } as never, log, "provider auth"),
+    safeSnapshotCall(() => sdk.mcp.status({ directory: dir }), { data: {} } as never, log, "MCP status"),
+    safeSnapshotCall(() => experimentalResources(sdk, dir), { data: undefined } as never, log, "MCP resources"),
+    safeSnapshotCall(() => sdk.lsp.status({ directory: dir }), { data: [] } as never, log, "LSP status"),
+    safeSnapshotCall(() => sdk.formatter.status({ directory: dir }), { data: [] } as never, log, "formatter status"),
+    safeSnapshotCall(() => commandList(sdk, dir), { data: undefined } as never, log, "commands"),
   ])
 
   return {
@@ -436,21 +444,43 @@ function fallbackModelRef(providers: ProviderInfo[], defaults?: Record<string, s
 }
 
 function agentList(data?: AgentInfo[]) {
-  return Array.isArray(data) ? data : []
+  if (Array.isArray(data) && data.length > 0) {
+    return data
+  }
+
+  return [
+    { name: "build", mode: "primary" as const },
+    { name: "plan", mode: "primary" as const },
+  ]
 }
 
-function defaultAgentName(data?: AgentInfo[]) {
-  return agentList(data)[0]?.name
+async function safeSnapshotCall<T>(run: () => Promise<T>, fallback: T, log: (message: string) => void, label: string): Promise<T> {
+  try {
+    return await run()
+  } catch (err) {
+    log(`${label} failed: ${text(err)}`)
+    return fallback
+  }
+}
+
+function defaultAgentName(data?: AgentInfo[], configured?: string) {
+  const agents = agentList(data)
+  const configuredAgent = configured?.trim()
+  if (configuredAgent && agents.some((agent) => agent.name === configuredAgent && agent.mode !== "subagent" && !agent.hidden)) {
+    return configuredAgent
+  }
+
+  return agents.find((agent) => agent.mode !== "subagent" && !agent.hidden)?.name
 }
 
 async function configInfo(sdk: Client, directory: string) {
   const config = readSdkMember(sdk, "config")
   const get = readSdkMethod(config, "get")
   if (!get) {
-    return { data: undefined as { model?: string } | undefined }
+    return { data: undefined as { model?: string; default_agent?: string } | undefined }
   }
 
-  return get({ directory }) as Promise<{ data?: { model?: string } }>
+  return get({ directory }) as Promise<{ data?: { model?: string; default_agent?: string } }>
 }
 
 async function configProviders(sdk: Client, directory: string) {

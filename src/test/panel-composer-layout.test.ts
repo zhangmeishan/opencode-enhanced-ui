@@ -4,6 +4,12 @@ import { resolve } from "node:path"
 import { describe, test } from "node:test"
 
 describe("panel composer layout styles", () => {
+  test("keeps the agent toggle clickable above the non-interactive composer info layer", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/panel/webview/status.css"), "utf8")
+
+    assert.match(css, /\.oc-composerAgentToggle\s*\{[\s\S]*pointer-events:\s*auto;/)
+  })
+
   test("preserves the composer body bottom corners under the metadata row", () => {
     const css = readFileSync(resolve(process.cwd(), "src/panel/webview/status.css"), "utf8")
 

@@ -94,9 +94,10 @@ describe("opencode binary path setting", () => {
     }
   })
 
-  test("spawn uses shell: true so .cmd/.bat files resolve on Windows", () => {
+  test("spawn only enables the shell for Windows command scripts", () => {
     const source = readFileSync(resolve(process.cwd(), "src/core/server.ts"), "utf8")
-    assert.match(source, /shell:\s*true/, "server.ts spawn should include shell: true for cross-platform binary resolution")
+    assert.match(source, /useWindowsShell\s*=\s*process\.platform\s*===\s*"win32"/, "server.ts should scope shell usage to Windows scripts")
+    assert.match(source, /shell:\s*useWindowsShell/)
   })
 
   test("checkOpencodeAvailable uses shell: true so .cmd/.bat files resolve on Windows", () => {

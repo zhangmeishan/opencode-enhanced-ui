@@ -330,6 +330,9 @@ export class SessionPanelController implements vscode.Disposable {
       isSubmitting: () => this.isSubmitting(),
       messageLimit: this.messageLimit,
     })
+    if (this.state.disposed || this.refreshSeq !== seq || !samePanelRef(this.ref, build.snapshot.sessionRef)) {
+      return
+    }
     // Snapshot build returns the core session payload immediately, while status,
     // permission, question, MCP, LSP, and command data arrives through the
     // deferred path. Seed those deferred fields from the current snapshot first
@@ -359,6 +362,8 @@ export class SessionPanelController implements vscode.Disposable {
           mcp: deferred.mcp,
           mcpResources: deferred.mcpResources,
           lsp: deferred.lsp,
+          providerAuth: deferred.providerAuth,
+          formatter: deferred.formatter,
           commands: deferred.commands,
         }
         this.current = patch({
@@ -515,6 +520,8 @@ export class SessionPanelController implements vscode.Disposable {
       mcp: this.current.mcp,
       mcpResources: this.current.mcpResources,
       lsp: this.current.lsp,
+      providerAuth: this.current.providerAuth,
+      formatter: this.current.formatter,
       commands: this.current.commands,
     })
   }
@@ -557,6 +564,10 @@ export class SessionPanelController implements vscode.Disposable {
       },
     }
   }
+}
+
+function samePanelRef(left: SessionPanelRef, right: SessionPanelRef) {
+  return left.workspaceId === right.workspaceId && left.dir === right.dir && left.sessionId === right.sessionId
 }
 
 export function preserveIncrementalTranscript(

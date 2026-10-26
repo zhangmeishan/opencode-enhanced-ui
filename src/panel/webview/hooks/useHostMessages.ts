@@ -22,10 +22,22 @@ export function dispatchHostMessage(message: HostMessage, handlers: {
   if (message?.type === "snapshot") {
     handlers.setState((current) => {
       const nextSnapshot = normalizeSnapshotPayload(message.payload, current.snapshot)
+      const sessionChanged = current.bootstrap.sessionRef.sessionId !== message.payload.sessionRef.sessionId
+        || current.bootstrap.sessionRef.workspaceId !== message.payload.sessionRef.workspaceId
+        || current.bootstrap.sessionRef.dir !== message.payload.sessionRef.dir
       return {
         ...current,
         bootstrap: bootstrapFromSnapshot(message.payload),
         snapshot: nextSnapshot,
+        ...(sessionChanged ? {
+          composerAgentOverride: undefined,
+          composerMentionAgentOverride: undefined,
+          composerModelOverrides: {},
+          composerRecentModels: [],
+          composerModelVariants: {},
+          composerHydratedMessageID: undefined,
+          imageAttachments: [],
+        } : {}),
         error: "",
       }
     })

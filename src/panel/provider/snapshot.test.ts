@@ -59,6 +59,7 @@ function createSdk(
   current: SessionInfo,
   skills: Array<{ name: string; description: string; location: string; content: string }> = [],
   messagesBySessionId: Record<string, SessionMessage[]> = {},
+  options: { failTodo?: boolean; agents?: Array<{ name: string; mode: "primary" | "subagent" | "all" }> } = {},
 ) {
   const root = session("root")
 
@@ -76,7 +77,12 @@ function createSdk(
       messages: async (input: { sessionID: string; directory: string; limit: number }) => ({
         data: (messagesBySessionId[input.sessionID] ?? []).slice(-input.limit),
       }),
-      todo: async () => ({ data: [] }),
+      todo: async () => {
+        if (options.failTodo) {
+          throw new Error("todo unavailable")
+        }
+        return { data: [] }
+      },
       diff: async () => ({ data: [] }),
       status: async () => ({ data: {} }),
       children: async ({ sessionID }: { sessionID: string; directory: string }) => {
@@ -118,11 +124,58 @@ function createSdk(
     },
     app: {
       skills: async () => ({ data: skills }),
+      agents: async () => ({ data: options.agents ?? [{ name: "build", mode: "primary" }, { name: "plan", mode: "primary" }] }),
     },
   }
 }
 
 describe("buildSessionSnapshot session list filtering", () => {
+  test("includes native build and plan agents when the agent endpoint returns no agents", async () => {
+    const current = session("root")
+    const rt: Runtime = {
+      workspaceId: "ws-1",
+      dir: "/workspace",
+      name: "workspace",
+      state: "ready",
+      sdk: createSdk(current, [], {}, { agents: [] }),
+      sessions: new Map(),
+      sessionStatuses: new Map(),
+    }
+
+    const build = await buildSessionSnapshot({
+      ref: { workspaceId: rt.workspaceId, dir: rt.dir, sessionId: current.id },
+      mgr: { get(id: string) { return id === rt.workspaceId ? rt : undefined } } as any,
+      log() {},
+      isSubmitting: () => false,
+    })
+
+    assert.deepEqual(build.snapshot.agents.map((agent) => agent.name), ["build", "plan"])
+    assert.equal(build.snapshot.defaultAgent, "build")
+  })
+
+  test("keeps the ready snapshot and agent list when an auxiliary snapshot request fails", async () => {
+    const current = session("root")
+    const rt: Runtime = {
+      workspaceId: "ws-1",
+      dir: "/workspace",
+      name: "workspace",
+      state: "ready",
+      sdk: createSdk(current, [], {}, { failTodo: true }),
+      sessions: new Map(),
+      sessionStatuses: new Map(),
+    }
+
+    const build = await buildSessionSnapshot({
+      ref: { workspaceId: rt.workspaceId, dir: rt.dir, sessionId: current.id },
+      mgr: { get(id: string) { return id === rt.workspaceId ? rt : undefined } } as any,
+      log() {},
+      isSubmitting: () => false,
+    })
+
+    assert.equal(build.snapshot.status, "ready")
+    assert.deepEqual(build.snapshot.agents.map((agent) => agent.name), ["build", "plan"])
+  })
+
   test("does not add child sessions to the root session list", async () => {
     const root = session("root")
     const child = session("child", root.id)

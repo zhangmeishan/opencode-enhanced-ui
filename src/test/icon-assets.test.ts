@@ -9,6 +9,7 @@ import { panelIconPath } from "../panel/provider/utils"
 type ExtensionManifest = {
   icon?: string
   contributes?: {
+    icons?: Record<string, { default: { fontPath: string; fontCharacter: string } }>
     viewsContainers?: {
       activitybar?: Array<{ icon?: string }>
       secondarySidebar?: Array<{ icon?: string }>
@@ -46,8 +47,30 @@ describe("extension icon assets", () => {
     assert.ok(iconPaths.length > 0)
 
     for (const iconPath of iconPaths) {
+      if (/^\$\([a-z0-9-]+\)$/.test(iconPath)) continue
       assert.equal(assetExists(iconPath), true, `expected asset to exist: ${iconPath}`)
     }
+  })
+
+  test("sidebar containers use the registered OpenCode font logo", () => {
+    const containers = [
+      ...manifest.contributes?.viewsContainers?.activitybar ?? [],
+      ...manifest.contributes?.viewsContainers?.secondarySidebar ?? [],
+    ]
+
+    assert.equal(containers.length, 2)
+    for (const container of containers) {
+      assert.equal(container.icon, "$(opencode-ui-logo)")
+    }
+  })
+
+  test("OpenCode font logo resolves to a packaged WOFF resource", () => {
+    const icon = manifest.contributes?.icons?.["opencode-ui-logo"]
+    assert.ok(icon)
+    assert.equal(icon.default.fontCharacter, "\\E001")
+    const font = readFileSync(path.join(repoRoot, icon.default.fontPath))
+    assert.equal(font.toString("ascii", 0, 4), "wOFF")
+    assert.equal(font.readUInt32BE(8), font.length)
   })
 
   test("session panels use the png tab icon asset", () => {

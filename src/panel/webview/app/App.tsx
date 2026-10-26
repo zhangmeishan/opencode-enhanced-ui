@@ -32,6 +32,8 @@ import { CodexTodoPopover } from "./codex-todo-popover"
 import { ContextPanel } from "./context-panel"
 import { SessionPicker } from "./session-picker"
 import { composerRunningState } from "./composer-running-state"
+import { ComposerAgentToggle } from "./composer-agent-toggle"
+import { shouldDeferComposerInput } from "./composer-ime"
 import { copyImageToClipboard, ImagePreviewOverlay, saveImageFromPreview, type PreviewImage } from "./image-preview"
 import { buildThemePickerItems, ThemePicker, type ThemePickerItem } from "./theme-picker"
 import { resolveTranscriptHistoryMode, shouldAutoLoadEarlierMessages, transcriptHistoryScrollThreshold } from "./transcript-history"
@@ -89,6 +91,7 @@ export function App() {
   const themePickerRef = React.useRef<HTMLDivElement | null>(null)
   const sessionPickerRef = React.useRef<HTMLDivElement | null>(null)
   const composerCursorRef = React.useRef<number | null>(null)
+  const composingRef = React.useRef(false)
   const searchRef = React.useRef<{ requestID: string; query: string } | null>(null)
   const escTimerRef = React.useRef<number | null>(null)
   const escPendingRef = React.useRef(false)
@@ -475,6 +478,28 @@ export function App() {
     autocompleteDismissedRef.current = null
     composerAutocomplete.sync(value, start, end)
   }, [composerAutocomplete, composerMode, skillPickerOpen])
+
+  const commitComposerInput = React.useCallback((input: HTMLElement, source: "input" | "passive") => {
+    const selection = getSelectionOffsets(input)
+    const rawParts = ensureTextPart(parseComposerEditor(input))
+    const normalized = absorbFileSelectionSuffix(rawParts)
+    const composerParts = ensureTextPart(normalized.parts)
+    const draft = composerText(composerParts)
+    const composerMentions = mentionsFromParts(composerParts)
+    syncComposerInput(draft, selection.start, selection.end, source)
+    setState((current) => ({
+      ...current,
+      draft,
+      composerParts,
+      composerMentions,
+      composerMentionAgentOverride: composerMentionAgentOverride(composerMentions),
+    }))
+    if (normalized.changed) {
+      composerCursorRef.current = selection.end
+    }
+    resizeComposer(input)
+    ensureComposerCursorVisible(input)
+  }, [syncComposerInput])
 
   const enterShellMode = React.useCallback(() => {
     autocompleteDismissedRef.current = null
@@ -1869,25 +1894,13 @@ export function App() {
                           suppressContentEditableWarning
                           spellCheck
                           onInput={(event) => {
-                            const selection = getSelectionOffsets(event.currentTarget)
-                            const rawParts = ensureTextPart(parseComposerEditor(event.currentTarget))
-                            const normalized = absorbFileSelectionSuffix(rawParts)
-                            const composerParts = ensureTextPart(normalized.parts)
-                            const draft = composerText(composerParts)
-                            const composerMentions = mentionsFromParts(composerParts)
-                            syncComposerInput(draft, selection.start, selection.end, "input")
-                            setState((current) => ({
-                              ...current,
-                              draft,
-                              composerParts,
-                              composerMentions,
-                              composerMentionAgentOverride: composerMentionAgentOverride(composerMentions),
-                            }))
-                            if (normalized.changed) {
-                              composerCursorRef.current = selection.end
+                            const native = event.nativeEvent as InputEvent
+                            if (shouldDeferComposerInput(composingRef.current, native.isComposing)) {
+                              resizeComposer(event.currentTarget)
+                              ensureComposerCursorVisible(event.currentTarget)
+                              return
                             }
-                            resizeComposer(event.currentTarget)
-                            ensureComposerCursorVisible(event.currentTarget)
+                            commitComposerInput(event.currentTarget, "input")
                           }}
                           onPaste={(event) => {
                             const items = Array.from(event.clipboardData.items)
@@ -1958,20 +1971,26 @@ export function App() {
                           }}
                           onBlur={() => {
                             setComposerFocused(false)
+                            if (composingRef.current && composerRef.current) {
+                              commitComposerInput(composerRef.current, "input")
+                            }
+                            composingRef.current = false
                             setComposing(false)
                             clearLeaderPending()
                             window.setTimeout(() => composerAutocomplete.close(), 0)
                           }}
-                          onCompositionStart={() => setComposing(true)}
+                          onCompositionStart={() => {
+                            composingRef.current = true
+                            setComposing(true)
+                          }}
                           onCompositionEnd={() => {
+                            composingRef.current = false
                             setComposing(false)
                             const input = composerRef.current
                             if (!input) {
                               return
                             }
-                            const selection = getSelectionOffsets(input)
-                            ensureComposerCursorVisible(input)
-                            syncComposerInput(state.draft, selection.start, selection.end, "passive")
+                            commitComposerInput(input, "input")
                           }}
                           onKeyDown={(event) => {
                             const native = event.nativeEvent as KeyboardEvent & { keyCode?: number }
@@ -1986,6 +2005,10 @@ export function App() {
                               hasAutocomplete: !!activeAutocomplete,
                               isImeComposing,
                             })
+
+                            if (isImeComposing) {
+                              return
+                            }
 
                             if (shouldEnterShellMode({
                               mode: composerMode,
@@ -2145,7 +2168,7 @@ export function App() {
                     </div>
                     <div className="oc-modelPickerLayer" ref={sessionPickerOpen ? sessionPickerRef : themePickerOpen ? themePickerRef : modelPickerRef}>
                       <div className="oc-composerInfoWrap">
-                        <ComposerInfo state={state} leaderPending={leaderPending} modelPickerOpen={modelPickerOpen} onToggleModelPicker={toggleModelPicker} onCycleVariant={() => cycleComposerVariant()} />
+                        <ComposerInfo state={state} leaderPending={leaderPending} modelPickerOpen={modelPickerOpen} onToggleModelPicker={toggleModelPicker} onCycleVariant={() => cycleComposerVariant()} onCycleAgent={cycleComposerAgent} />
                       </div>
                       <ComposerPrimaryActionButton action={primaryAction} onClick={handleComposerPrimaryAction} />
                       {sessionPickerOpen ? (
@@ -2414,12 +2437,14 @@ function ComposerInfo({
   modelPickerOpen,
   onToggleModelPicker,
   onCycleVariant,
+  onCycleAgent,
 }: {
   state: AppState
   leaderPending: boolean
   modelPickerOpen: boolean
   onToggleModelPicker: () => void
   onCycleVariant: () => void
+  onCycleAgent: () => boolean
 }) {
   const info = composerIdentity({
     ...state.snapshot,
@@ -2431,11 +2456,12 @@ function ComposerInfo({
   })
   const variantOptions = modelVariants(state.snapshot.providers, info.modelRef)
   const colorClass = agentColorClass(info.agent)
+  const nextAgent = cycleAgentName(state.snapshot.agents, info.agent)
   return (
     <div className="oc-composerInfo">
       <div className="oc-composerInfoRow">
         <span className="oc-composerIdentityStart">
-          <span className={`oc-composerAgent ${colorClass}`}>{info.agent}</span>
+          <ComposerAgentToggle current={info.agent} next={nextAgent} colorClass={colorClass} onToggle={onCycleAgent} />
         </span>
         {info.model || info.provider ? (
           <button

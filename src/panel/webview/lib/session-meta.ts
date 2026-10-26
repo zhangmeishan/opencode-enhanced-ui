@@ -231,12 +231,12 @@ export function preferredProvider(providers: ProviderInfo[], defaults?: Record<s
 export function primaryAgent(agents: AgentInfo[], name?: string) {
   if (name) {
     const match = agents.find((item) => item.name === name)
-    if (match) {
+    if (match && match.mode !== "subagent" && !match.hidden) {
       return match
     }
   }
 
-  return agents[0]
+  return agents.find((item) => item.mode !== "subagent" && !item.hidden)
 }
 
 export function lastAssistantWithOutput(messages: SessionMessage[]) {
@@ -407,7 +407,7 @@ export function composerSelection(snapshot: {
   composerModelOverrides?: Record<string, ModelRef>
   composerModelVariants?: Record<string, string>
 }) {
-  const agent = primaryAgent(snapshot.agents, snapshot.composerMentionAgentOverride || snapshot.composerAgentOverride || snapshot.defaultAgent)
+  const agent = primaryAgent(snapshot.agents, snapshot.composerAgentOverride || snapshot.composerMentionAgentOverride || snapshot.defaultAgent)
   const overrideModel = agent?.name ? snapshot.composerModelOverrides?.[agent.name] : undefined
   const manualModel = isValidModelRef(snapshot.providers, overrideModel) ? overrideModel : undefined
   const agentModel = isValidModelRef(snapshot.providers, agent?.model) ? agent.model : undefined

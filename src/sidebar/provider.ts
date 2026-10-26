@@ -144,6 +144,7 @@ export function buildWorkspaceChildren(input: WorkspaceChildrenInput) {
 
 export class SidebarProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
   private change = new vscode.EventEmitter<void>()
+  private readonly bag: vscode.Disposable[] = []
   private search = new Map<string, WorkspaceSearchState>()
   private tagFilters = new Map<string, string>()
 
@@ -154,13 +155,18 @@ export class SidebarProvider implements vscode.TreeDataProvider<vscode.TreeItem>
     private sessions: SessionStore,
     private tags: SessionTagStore,
   ) {
-    this.mgr.onDidChange(() => {
+    this.bag.push(this.mgr.onDidChange(() => {
       this.refresh()
-    })
+    }))
   }
 
   refresh() {
     this.change.fire()
+  }
+
+  dispose() {
+    vscode.Disposable.from(...this.bag).dispose()
+    this.change.dispose()
   }
 
   getTreeItem(item: vscode.TreeItem) {
@@ -262,9 +268,6 @@ export class SidebarProvider implements vscode.TreeDataProvider<vscode.TreeItem>
     return getWorkspaceTagFilter(this.tagFilters, workspaceId)
   }
 
-  dispose() {
-    this.change.dispose()
-  }
 }
 
 function filteredSessions(

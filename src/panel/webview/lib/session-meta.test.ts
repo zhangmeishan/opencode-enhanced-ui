@@ -89,6 +89,25 @@ describe("session meta composer state", () => {
     })
   })
 
+  test("does not select hidden or subagent entries as the composer agent", () => {
+    const selection = composerSelection({
+      messages: [],
+      agents: [
+        { name: "explore", mode: "subagent" },
+        { name: "hidden", mode: "primary", hidden: true },
+        { name: "build", mode: "primary" },
+      ],
+      defaultAgent: "explore",
+      providers,
+      providerDefault: { p1: "m1" },
+      configuredModel: undefined,
+      composerAgentOverride: undefined,
+      composerMentionAgentOverride: undefined,
+    })
+
+    assert.equal(selection.agent, "build")
+  })
+
   test("composerIdentity shows current selection before historical message state", () => {
     const identity = composerIdentity({
       messages: [userMessage("build", "m1")],
@@ -111,7 +130,7 @@ describe("session meta composer state", () => {
     })
   })
 
-  test("composerSelection lets agent mentions override manual selection for current draft", () => {
+  test("composerSelection lets manual agent selection override mentions for current draft", () => {
     const selection = composerSelection({
       messages: [userMessage("build", "m1")],
       agents,
@@ -124,8 +143,8 @@ describe("session meta composer state", () => {
     })
 
     assert.deepEqual(selection, {
-      agent: "plan",
-      model: { providerID: "p1", modelID: "m2" },
+      agent: "build",
+      model: { providerID: "p1", modelID: "m1" },
       variant: undefined,
     })
   })

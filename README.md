@@ -41,6 +41,8 @@ This enhanced version extends the original OpenCode UI with:
 
 The sidebar gives you a workspace-first view of your OpenCode sessions. Create, reopen, refresh, open the matching web UI, tag, filter, and search conversations without leaving VS Code.
 
+OpenCode uses a custom font icon traced from the original OC logo in the Activity Bar. It follows the theme's foreground color and avoids the image-mask rendering path. Hover over the icon to see the OpenCode label.
+
 Search sessions within one workspace at a time, or filter by tags to organize your active work.
 
 ![Browse OpenCode sessions by workspace folder from the Activity Bar](docs/screenshots/sidebar-search-tags.png)
