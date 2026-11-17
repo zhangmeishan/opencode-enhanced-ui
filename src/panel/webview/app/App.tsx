@@ -16,7 +16,9 @@ import { agentColorClass, composerIdentity, composerMetrics, composerSelection, 
 import { buildComposerSubmitParts, composerMentionAgentOverride } from "./composer-mentions"
 import { ComposerFooter } from "./composer-footer"
 import { absorbFileSelectionSuffix, composerMentions as mentionsFromParts, composerPartsEqual, composerText, deleteStructuredRange, emptyComposerParts, ensureTextPart, replaceRangeWithMention, replaceRangeWithText } from "./composer-editor"
-import { getSelectionOffsets, parseComposerEditor, renderComposerEditor, setCursorPosition, syncComposerPillSelection } from "./composer-editor-dom"
+import { getSelectionOffsets, parseComposerEditor, renderComposerEditor, setCursorPosition, setSelectionOffsets, syncComposerPillSelection } from "./composer-editor-dom"
+import { ComposerHistory, composerHistoryAction } from "./composer-history"
+import { bindSelectionCopy } from "./selection-copy"
 import { isCompletedSlashCommand, resolveComposerAutocompleteAction, resolveComposerSlashAction } from "./composer-actions"
 import { collectDroppedFilePaths, shouldHandleComposerFileDrop } from "./composer-drop"
 import { autocompleteItemView, buildComposerMenuItems, mentionForQuery } from "./composer-menu"
@@ -90,7 +92,10 @@ export function App() {
   const modelPickerRef = React.useRef<HTMLDivElement | null>(null)
   const themePickerRef = React.useRef<HTMLDivElement | null>(null)
   const sessionPickerRef = React.useRef<HTMLDivElement | null>(null)
-  const composerCursorRef = React.useRef<number | null>(null)
+  const composerCursorRef = React.useRef<number | { start: number; end: number } | null>(null)
+  const composerCursorTimerRef = React.useRef<number | undefined>(undefined)
+  const composerHistoryRef = React.useRef<ComposerHistory | null>(null)
+  const composerHistorySessionRef = React.useRef("")
   const composingRef = React.useRef(false)
   const searchRef = React.useRef<{ requestID: string; query: string } | null>(null)
   const escTimerRef = React.useRef<number | null>(null)
@@ -531,8 +536,10 @@ export function App() {
   }, [composerAutocomplete, syncComposerInput])
 
   const restoreComposerCursor = React.useCallback((value: string, cursor: number) => {
+    window.clearTimeout(composerCursorTimerRef.current)
     composerCursorRef.current = cursor
-    window.setTimeout(() => {
+    composerCursorTimerRef.current = window.setTimeout(() => {
+      composerCursorTimerRef.current = undefined
       const input = composerRef.current
       if (!input) {
         return
@@ -544,6 +551,8 @@ export function App() {
       syncComposerInput(value, cursor, cursor)
     }, 0)
   }, [syncComposerInput])
+
+  React.useEffect(() => () => window.clearTimeout(composerCursorTimerRef.current), [])
 
   const closeComposerAutocomplete = React.useCallback(() => {
     if (skillPickerOpen) {
@@ -779,18 +788,36 @@ export function App() {
       return
     }
     const next = ensureTextPart(state.composerParts)
+    const sessionKey = JSON.stringify([state.bootstrap.sessionRef.workspaceId, state.bootstrap.sessionRef.dir, state.bootstrap.sessionRef.sessionId])
+    if (!composerHistoryRef.current || composerHistorySessionRef.current !== sessionKey) {
+      window.clearTimeout(composerCursorTimerRef.current)
+      composerHistoryRef.current = new ComposerHistory(next)
+      composerHistorySessionRef.current = sessionKey
+    } else {
+      const cursor = composerCursorRef.current
+      composerHistoryRef.current.record(next, typeof cursor === "number" ? { start: cursor, end: cursor } : cursor ?? getSelectionOffsets(input))
+    }
     const current = ensureTextPart(parseComposerEditor(input))
     if (!composerPartsEqual(current, next)) {
       renderComposerEditor(input, next)
     }
-    if (typeof composerCursorRef.current === "number") {
-      setCursorPosition(input, composerCursorRef.current)
+    const cursor = composerCursorRef.current
+    if (cursor !== null) {
+      setSelectionOffsets(input, typeof cursor === "number" ? { start: cursor, end: cursor } : cursor)
       composerCursorRef.current = null
     }
     resizeComposer(input)
     ensureComposerCursorVisible(input)
     syncComposerPillSelection(input)
-  }, [state.composerParts])
+  }, [state.composerParts, state.bootstrap.sessionRef.workspaceId, state.bootstrap.sessionRef.dir, state.bootstrap.sessionRef.sessionId])
+
+  React.useEffect(() => bindSelectionCopy(document, () => {
+    const active = document.activeElement
+    if (active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.selectionStart !== null)) {
+      return active.value.slice(active.selectionStart ?? 0, active.selectionEnd ?? 0)
+    }
+    return window.getSelection()?.toString() ?? ""
+  }, (text) => vscode.postMessage({ type: "copyText", text })), [])
 
   React.useEffect(() => {
     const syncSelection = () => {
@@ -1424,6 +1451,9 @@ export function App() {
         if (!targetMatches || activeAutocomplete) {
           return
         }
+        if (window.getSelection()?.isCollapsed === false) {
+          return
+        }
         event.preventDefault()
         startLeaderPending()
         return
@@ -1681,7 +1711,20 @@ export function App() {
         <ChildSessionsContext.Provider value={state.snapshot.childSessions}>
           <WebviewBindingsProvider fileRefStatus={fileRefStatus} vscode={vscode}>
             <div className="oc-shell" data-oc-theme={panelTheme} data-oc-color={resolvePanelColorSchemeValue(state.snapshot.display.panelColorScheme)}>
-              <main ref={timelineRef} className="oc-transcript">
+              <main
+                ref={timelineRef}
+                className="oc-transcript"
+                data-vscode-context={JSON.stringify({ webviewSection: "transcript", preventDefaultContextMenuItems: true })}
+                onContextMenuCapture={(event) => {
+                  const text = window.getSelection()?.toString() ?? ""
+                  event.currentTarget.dataset.vscodeContext = JSON.stringify({
+                    webviewSection: "transcript",
+                    opencodeHasSelection: !!text,
+                    opencodeSelectedText: text,
+                    preventDefaultContextMenuItems: true,
+                  })
+                }}
+              >
                 <div className="oc-transcriptInner">
                   <Timeline
                     bootstrapStatus={state.bootstrap.status}
@@ -1893,6 +1936,9 @@ export function App() {
                           contentEditable={state.bootstrap.status === "ready" && !blocked && !leaderPending}
                           suppressContentEditableWarning
                           spellCheck
+                          onBeforeInput={(event) => {
+                            composerHistoryRef.current?.select(getSelectionOffsets(event.currentTarget))
+                          }}
                           onInput={(event) => {
                             const native = event.nativeEvent as InputEvent
                             if (shouldDeferComposerInput(composingRef.current, native.isComposing)) {
@@ -1903,6 +1949,7 @@ export function App() {
                             commitComposerInput(event.currentTarget, "input")
                           }}
                           onPaste={(event) => {
+                            composerHistoryRef.current?.select(getSelectionOffsets(event.currentTarget))
                             const items = Array.from(event.clipboardData.items)
                             const imageItems = items.filter((item) => item.kind === "file" && item.type.startsWith("image/"))
                             if (imageItems.length > 0) {
@@ -1940,6 +1987,9 @@ export function App() {
                             const next = replaceRangeWithText(state.composerParts, selection.start, selection.end, text.replace(/\r\n?/g, "\n"))
                             const result = setComposerState(next.parts, "")
                             restoreComposerCursor(result.draft, next.cursor)
+                          }}
+                          onCut={(event) => {
+                            composerHistoryRef.current?.select(getSelectionOffsets(event.currentTarget))
                           }}
                           onKeyUp={() => {
                             const input = composerRef.current
@@ -2007,6 +2057,21 @@ export function App() {
                             })
 
                             if (isImeComposing) {
+                              return
+                            }
+
+                            composerHistoryRef.current?.select(selection)
+                            const historyAction = composerHistoryAction(event)
+                            if (historyAction) {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              window.clearTimeout(composerCursorTimerRef.current)
+                              const snapshot = composerHistoryRef.current?.[historyAction]()
+                              if (snapshot) {
+                                composerCursorRef.current = snapshot.selection
+                                setComposerState(snapshot.parts)
+                                composerAutocomplete.close()
+                              }
                               return
                             }
 

@@ -55,6 +55,11 @@ export class SessionPanelController implements vscode.Disposable {
 
     this.panel.webview.onDidReceiveMessage(
       (message: WebviewMessage) => {
+        if (message?.type === "copyText") {
+          void vscode.env.clipboard.writeText(message.text)
+          return
+        }
+
         if (message?.type === "ready") {
           this.ready = true
           void (async () => {

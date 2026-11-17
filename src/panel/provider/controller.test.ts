@@ -195,6 +195,21 @@ function createWebviewMessageHarness(rt: Record<string, unknown>) {
 }
 
 describe("SessionPanelController.handle", () => {
+  test("writes selected webview text to the VS Code clipboard", async () => {
+    const previous = vscode.env.clipboard.writeText
+    const copied: string[] = []
+    vscode.env.clipboard.writeText = async (value) => { copied.push(value) }
+    const harness = createWebviewMessageHarness({})
+    try {
+      harness.send({ type: "copyText", text: "A selected paragraph\n选中文字" })
+      await Promise.resolve()
+      assert.deepEqual(copied, ["A selected paragraph\n选中文字"])
+    } finally {
+      vscode.env.clipboard.writeText = previous
+      harness.controller.dispose()
+    }
+  })
+
   test("keeps transcript delta events on sessionEvent when incremental routing is ready", async () => {
     const current = snapshot()
     const { controller, pushes, snapshots, events } = createHarness(current)

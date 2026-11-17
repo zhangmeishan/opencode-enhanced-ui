@@ -263,6 +263,18 @@ export function syncComposerPillSelection(root: HTMLElement) {
   }
 }
 
+export function setSelectionOffsets(root: HTMLElement, offsets: { start: number; end: number }) {
+  setCursorPosition(root, offsets.start)
+  const selection = window.getSelection()
+  const anchor = selection?.anchorNode
+  const anchorOffset = selection?.anchorOffset ?? 0
+  if (!anchor || offsets.start === offsets.end) return
+  setCursorPosition(root, offsets.end)
+  if (selection?.focusNode) {
+    selection.setBaseAndExtent(anchor, anchorOffset, selection.focusNode, selection.focusOffset)
+  }
+}
+
 function createPill(part: Extract<ComposerEditorPart, { type: "agent" | "file" | "resource" }>) {
   const pill = document.createElement("span")
   pill.className = `oc-composerPill is-${part.type}`

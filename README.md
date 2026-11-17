@@ -94,7 +94,7 @@ Open the dedicated session view in VS Code's secondary sidebar for a focused con
 
 ### Organization & Discovery
 - One OpenCode runtime per workspace folder
-- Session browser with create, open, refresh, open-web, rename, and archive actions
+- Session browser with create, open, refresh, open-web, rename, tag, and delete actions
 - Workspace-scoped session search from the sidebar
 - Local session tagging with tag-based filtering
 - A dedicated panel for each workspace-session pair
@@ -111,6 +111,9 @@ Open the dedicated session view in VS Code's secondary sidebar for a focused con
 - Session context side panel with usage breakdown and raw message inspection
 - Slash commands (`/theme`, `/session`) for in-panel quick actions
 - Context menu actions, assistant reply copy, image previews
+- Copy any selected conversation text with Ctrl/Cmd+C or the right-click Copy action
+- The conversation output context menu shows Copy only; cut selected input text with Ctrl/Cmd+X (Ctrl+X without a selection starts the session shortcut sequence)
+- Undo input edits with Ctrl/Cmd+Z; redo with Ctrl/Cmd+Shift+Z or Ctrl+Y on Windows/Linux
 - Session sharing and collaboration support
 
 ### Developer Experience
@@ -156,6 +159,7 @@ If you use Remote SSH, **install `opencode` on the remote host** so the extensio
 - `OpenCode: Open Session` - Open an existing session
 - `OpenCode: Rename Session` - Rename the selected session
 - `OpenCode: Archive Session` - Archive a session to clean up your sidebar
+- `OpenCode: Delete Session` - Permanently delete a sidebar session and its messages after confirmation, and close its tab
 - `OpenCode: Share Session` - Generate a shareable link for the session
 - `OpenCode: Unshare Session` - Revoke sharing for a session
 

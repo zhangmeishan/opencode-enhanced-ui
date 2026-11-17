@@ -4,7 +4,7 @@
   "displayName": "OpenCode Enhanced UI",
   "description": "VS Code enhanced UI for opencode",
   "private": true,
-  "version": "0.2.6",
+  "version": "0.2.7",
   "publisher": "meishan",
   "icon": "images/logo.png",
   "license": "MIT",
@@ -40,6 +40,7 @@
     "onCommand:opencode-ui.openSession",
     "onCommand:opencode-ui.renameSession",
     "onCommand:opencode-ui.archiveSession",
+    "onCommand:opencode-ui.deleteSession",
     "onCommand:opencode-ui.shareSession",
     "onCommand:opencode-ui.unshareSession",
     "onCommand:opencode-ui.openOutput",
@@ -58,6 +59,7 @@
     "onCommand:opencode-ui.filterWorkspaceSessionsByTag",
     "onCommand:opencode-ui.clearWorkspaceTagFilter",
     "onCommand:opencode-ui.copyImagePreview",
+    "onCommand:opencode-ui.copySelectedText",
     "onCommand:opencode-ui.saveImagePreview",
     "onWebviewPanel:opencode-ui.session"
   ],
@@ -195,6 +197,10 @@
         "icon": "$(debug-alt)"
       },
       {
+        "command": "opencode-ui.copySelectedText",
+        "title": "Copy"
+      },
+      {
         "command": "opencode-ui.copyImagePreview",
         "title": "Copy Image"
       },
@@ -228,6 +234,11 @@
         "command": "opencode-ui.archiveSession",
         "title": "OpenCode: Archive Session",
         "icon": "$(archive)"
+      },
+      {
+        "command": "opencode-ui.deleteSession",
+        "title": "OpenCode: Delete Session",
+        "icon": "$(trash)"
       },
       {
         "command": "opencode-ui.shareSession",
@@ -387,6 +398,14 @@
         }
       }
     },
+    "keybindings": [
+      {
+        "command": "opencode-ui.copySelectedText",
+        "key": "ctrl+c",
+        "mac": "cmd+c",
+        "when": "webviewFocus && webviewSection == 'transcript' && opencodeHasSelection"
+      }
+    ],
     "menus": {
       "editor/title": [
         {
@@ -414,6 +433,11 @@
         }
       ],
       "webview/context": [
+        {
+          "command": "opencode-ui.copySelectedText",
+          "when": "webviewSection == 'transcript' && opencodeHasSelection",
+          "group": "navigation@1"
+        },
         {
           "command": "opencode-ui.copyImagePreview",
           "when": "webviewId == 'opencode-ui.session' && webviewSection == 'imagePreview'",
@@ -474,19 +498,9 @@
           "group": "inline@1"
         },
         {
-          "command": "opencode-ui.shareSession",
-          "when": "view == opencode-ui.sessions && viewItem == session",
-          "group": "inline@2"
-        },
-        {
-          "command": "opencode-ui.unshareSession",
-          "when": "view == opencode-ui.sessions && viewItem == session-shared",
-          "group": "inline@2"
-        },
-        {
-          "command": "opencode-ui.archiveSession",
+          "command": "opencode-ui.deleteSession",
           "when": "view == opencode-ui.sessions && (viewItem == session || viewItem == session-shared)",
-          "group": "inline@3"
+          "group": "inline@5"
         },
         {
           "command": "opencode-ui.manageSessionTags",

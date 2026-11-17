@@ -198,6 +198,10 @@ export type WebviewMessage =
       type: "ready"
     }
   | {
+      type: "copyText"
+      text: string
+    }
+  | {
       type: "refresh"
     }
   | {

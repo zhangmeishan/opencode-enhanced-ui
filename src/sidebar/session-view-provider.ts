@@ -154,6 +154,11 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
   }
 
   private onMessage(message: WebviewMessage) {
+    if (message?.type === "copyText") {
+      void vscode.env.clipboard.writeText(message.text)
+      return
+    }
+
     if (message?.type === "ready") {
       this.ready = true
       void this.push(false, "webview:ready")

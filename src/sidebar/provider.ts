@@ -250,6 +250,14 @@ export class SidebarProvider implements vscode.TreeDataProvider<vscode.TreeItem>
     this.refresh()
   }
 
+  removeSession(workspaceId: string, sessionId: string) {
+    const search = this.search.get(workspaceId)
+    if (search) {
+      search.results = search.results.filter((session) => session.id !== sessionId)
+    }
+    this.refresh()
+  }
+
   searchQuery(workspaceId: string) {
     return getWorkspaceSearchQuery(this.search, workspaceId)
   }

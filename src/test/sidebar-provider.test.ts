@@ -259,6 +259,20 @@ describe("sidebar session search", () => {
     assert.equal(item?.session.id, "s1")
   })
 
+  test("removes a deleted session from cached search results without clearing the query", () => {
+    const provider = new SidebarProvider(
+      { onDidChange: () => ({ dispose() {} }) } as any,
+      {} as any,
+      {} as any,
+    )
+    provider.setSearchResult("ws-1", "login", [session("s1", "Fix login"), session("s2", "Test login")])
+    provider.removeSession("ws-1", "s1")
+    const search = (provider as any).search.get("ws-1")
+    assert.equal(provider.searchQuery("ws-1"), "login")
+    assert.deepEqual(search.results.map((item: SessionInfo) => item.id), ["s2"])
+    provider.dispose()
+  })
+
   test("returns the workspace parent for a session item", () => {
     const provider = new SidebarProvider(
       {

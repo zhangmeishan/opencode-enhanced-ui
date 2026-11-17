@@ -12,6 +12,7 @@ type Runtime = {
   sdk?: {
     session: {
       create?(input: { directory: string; title?: string }): Promise<{ data?: SessionInfo }>
+      delete?(input: { directory: string; sessionID: string }): Promise<{ data?: boolean }>
       list(input: { directory: string; roots: true }): Promise<{ data?: SessionInfo[] }>
       status(input: { directory: string }): Promise<{ data?: Record<string, SessionStatus> }>
     }
@@ -128,6 +129,27 @@ function deferred<T>() {
 }
 
 describe("SessionStore child session filtering", () => {
+  test("deletes through the selected workspace API, removes cached status, and refreshes the sidebar", async () => {
+    const harness = createHarness()
+    let input: { directory: string; sessionID: string } | undefined
+    harness.rt.sdk = {
+      session: {
+        delete: async (next) => { input = next; return { data: true } },
+        list: async () => ({ data: [] }),
+        status: async () => ({ data: {} }),
+      },
+    }
+    try {
+      await harness.store.delete("ws-1", "root")
+      assert.deepEqual(input, { sessionID: "root", directory: "/workspace" })
+      assert.equal(harness.rt.sessions.size, 0)
+      assert.equal(harness.rt.sessionStatuses.size, 0)
+      assert.equal(harness.invalidations(), 1)
+    } finally {
+      harness.store.dispose()
+    }
+  })
+
   test("creates sessions without overriding the upstream auto title flow", async () => {
     const harness = createHarness()
     const created = info("created", 2)

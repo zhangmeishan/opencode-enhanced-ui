@@ -91,6 +91,11 @@ export function commands(
     vscode.commands.registerCommand("opencode-ui.copyImagePreview", async () => {
       await panels.runImagePreviewCommand("copy")
     }),
+    vscode.commands.registerCommand("opencode-ui.copySelectedText", async (context?: { opencodeSelectedText?: string }) => {
+      if (typeof context?.opencodeSelectedText === "string" && context.opencodeSelectedText) {
+        await vscode.env.clipboard.writeText(context.opencodeSelectedText)
+      }
+    }),
     vscode.commands.registerCommand("opencode-ui.saveImagePreview", async () => {
       await panels.runImagePreviewCommand("save")
     }),
@@ -270,6 +275,20 @@ export function commands(
         showWarningMessage: (message, options, ...items) => vscode.window.showWarningMessage(message, options, ...items),
         showInformationMessage: (message) => vscode.window.showInformationMessage(message),
         showErrorMessage: (message) => vscode.window.showErrorMessage(message),
+      })
+    }),
+    vscode.commands.registerCommand("opencode-ui.deleteSession", async (item?: SessionItem) => {
+      const target = await resolveSessionActionTarget(item, mgr)
+      if (!target) return
+
+      await deleteSession({
+        target,
+        sessions,
+        closeSession: () => {
+          tree.removeSession(target.runtime.workspaceId, target.session.id)
+          return tabs.closeSession(workspaceRef(target.runtime), target.session.id)
+        },
+        showWarningMessage: (message, options, ...items) => vscode.window.showWarningMessage(message, options, ...items),
       })
     }),
     vscode.commands.registerCommand("opencode-ui.shareSession", async (item?: SessionItem) => {
@@ -779,6 +798,23 @@ export async function manageSessionTags(input: {
   }
 
   await input.tags.setTags(input.target.runtime.workspaceId, input.target.session.id, parseSessionTagsInput(value))
+}
+
+export async function deleteSession(input: {
+  target: SessionActionTarget
+  sessions: Pick<SessionStore, "delete">
+  closeSession: () => Thenable<unknown> | unknown
+  showWarningMessage: (message: string, options: vscode.MessageOptions, ...items: string[]) => Thenable<string | undefined>
+}) {
+  const label = displaySessionTitle(input.target.session.title, input.target.session.id.slice(0, 8))
+  const confirmed = await input.showWarningMessage(
+    `Permanently delete session "${label}" and its messages? This cannot be undone.`,
+    { modal: true },
+    "Delete Session",
+  )
+  if (confirmed !== "Delete Session") return
+  await input.sessions.delete(input.target.runtime.workspaceId, input.target.session.id)
+  await input.closeSession()
 }
 
 export async function archiveSession(input: SessionActionInput & {
