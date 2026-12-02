@@ -2,6 +2,7 @@ import * as vscode from "vscode"
 import type { WorkspaceRef } from "../bridge/types"
 import type { SessionInfo, SessionStatus } from "./sdk"
 import { openSettingsQuery } from "./settings"
+import { openOpenCodeSettings } from "./open-code-settings"
 import { checkOpencodeAvailable, runtimeNotReadyMessage } from "./runtime-errors"
 import { ClearSearchItem, ClearTagFilterItem, SessionItem, WorkspaceItem } from "../sidebar/item"
 import type { WorkspaceRuntime } from "./server"
@@ -72,6 +73,9 @@ export function commands(
       out.show(true)
     }),
     vscode.commands.registerCommand("opencode-ui.openSettings", async () => {
+      await openOpenCodeSettings(mgr)
+    }),
+    vscode.commands.registerCommand("opencode-ui.openExtensionSettings", async () => {
       await vscode.commands.executeCommand("workbench.action.openSettings", openSettingsQuery())
     }),
     vscode.commands.registerCommand("opencode-ui.openProviderDocs", async () => {

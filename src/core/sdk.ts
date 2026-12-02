@@ -75,6 +75,7 @@ export type ProviderModel = {
   variants?: Record<string, Record<string, unknown>>
   limit?: {
     context?: number
+    output?: number
   }
 }
 

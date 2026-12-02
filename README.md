@@ -182,11 +182,20 @@ If you use Remote SSH, **install `opencode` on the remote host** so the extensio
 - `OpenCode: Restart Workspace Server` - Restart the opencode serve process
 - `OpenCode: Check Environment` - Verify opencode installation and setup
 - `OpenCode: Open Output` - Open the OpenCode output channel
-- `OpenCode: Open Settings` - Open OpenCode settings
+- `OpenCode: Open Settings` - Open the OpenCode configuration center
+- `OpenCode: Open Extension Settings` - Open this extension's VS Code settings
 
 ## Configuration
 
-Access settings via `OpenCode: Open Settings` or search for "OpenCode" in VS Code settings.
+Use `OpenCode: Open Settings` to choose a workspace, then work through the top tabs, one step at a time:
+
+- **模型 (Model)** - Shows the effective model and which config layer wins, then lets you set the default provider/model/variant and an optional small model.
+- **供应商 (Providers)** - A provider list on the left; select one to see its models on the right. Provider and model forms stay collapsed until you click to edit or add, and model IDs are locked while editing an existing model.
+- **智能体 (Agents)** - Set the default agent and give each agent its own model and variant.
+- **插件 (Plugins)** - Add plugins and save them by restarting OpenCode, or ask an agent to install them. Plugins install to **global** config by default; choose "当前工作区" only when a plugin should be project-specific.
+- **配置 JSON** - Read-only snapshot of the global or workspace config, refreshable and copyable with secrets redacted.
+
+Every save selector defaults to **Global**; switching to "当前工作区" is explicit. Custom providers and models already present in OpenCode config are merged into the selectors, provider OAuth sign-in is available from the provider form, and `OpenCode UI` output carries OpenCode's plugin loading diagnostics. Use `OpenCode: Open Extension Settings` or search for "OpenCode Enhanced UI" in VS Code settings for extension appearance and launch options.
 
 ### Visual Settings
 - **Panel Theme** (`opencode-ui.panelTheme`) - Choose from `classic`, `codex`, or `claude` presets

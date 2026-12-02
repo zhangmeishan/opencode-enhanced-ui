@@ -4,7 +4,7 @@
   "displayName": "OpenCode Enhanced UI",
   "description": "VS Code enhanced UI for opencode",
   "private": true,
-  "version": "0.2.7",
+  "version": "0.2.8",
   "publisher": "meishan",
   "icon": "images/logo.png",
   "license": "MIT",
@@ -45,6 +45,7 @@
     "onCommand:opencode-ui.unshareSession",
     "onCommand:opencode-ui.openOutput",
     "onCommand:opencode-ui.openSettings",
+    "onCommand:opencode-ui.openExtensionSettings",
     "onCommand:opencode-ui.checkEnvironment",
     "onCommand:opencode-ui.refreshWorkspaceSessions",
     "onCommand:opencode-ui.openWorkspaceInBrowser",
@@ -188,8 +189,12 @@
       },
       {
         "command": "opencode-ui.openSettings",
-        "title": "OpenCode: Open Settings",
+        "title": "OpenCode: Open OpenCode Settings",
         "icon": "$(gear)"
+      },
+      {
+        "command": "opencode-ui.openExtensionSettings",
+        "title": "OpenCode: Open Extension Settings"
       },
       {
         "command": "opencode-ui.checkEnvironment",
@@ -454,6 +459,11 @@
           "command": "opencode-ui.openSettings",
           "when": "view == opencode-ui.sessions",
           "group": "navigation@99"
+        },
+        {
+          "command": "opencode-ui.openExtensionSettings",
+          "when": "view == opencode-ui.sessions",
+          "group": "navigation@100"
         }
       ],
       "view/item/context": [
