@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { test, type TestContext } from "node:test"
 import { runInNewContext } from "node:vm"
 import * as vscode from "vscode"
 import { openOpenCodeSettings } from "../core/open-code-settings"
@@ -53,9 +56,10 @@ function workspaceConfig() {
     model: "custom/one",
     default_agent: "build",
     plugin: ["workspace-plugin"],
+    agent: { build: { model: "custom/one", variant: "high", description: "Keep me" } },
     provider: { custom: { name: "Workspace provider", options: { baseURL: "https://example.test/v1" }, models: {
       one: { name: "Workspace model", limit: { context: 128000, output: 8192 }, variants: { high: {} }, options: { variant: "high" } },
-      two: { name: "Second model" },
+      two: { id: "vendor/second-model", name: "Second model" },
     } } },
   }
 }
@@ -64,6 +68,7 @@ function globalConfig() {
   return {
     model: "global/other",
     default_agent: "plan",
+    small_model: "custom/one",
     plugin: ["global-plugin"],
     provider: {
       custom: { name: "Global provider", models: { one: { name: "Global model" } } },
@@ -72,17 +77,49 @@ function globalConfig() {
   }
 }
 
-async function setup() {
+async function setup(t: TestContext) {
   const elements = new Map<string, WebviewElement>()
   const sent: SentMessage[] = []
   const updates: Array<{ scope: string; config: Record<string, unknown> }> = []
   let receive: ((message: SentMessage) => Promise<void>) | undefined
   let onMessage: ((event: { data: unknown }) => void) | undefined
   let pending: Promise<void> | undefined
+  const settle = async () => {
+    while (pending) {
+      const current = pending
+      pending = undefined
+      await current
+    }
+  }
+  const dir = await mkdtemp(path.join(tmpdir(), "settings-scope-"))
+  const configHome = path.join(dir, "global")
+  const configDir = path.join(configHome, "opencode")
+  const workspace = path.join(dir, "opencode.jsonc")
+  const global = path.join(configDir, "opencode.jsonc")
+  const olderGlobal = path.join(configDir, "config.json")
+  const previousHome = process.env.XDG_CONFIG_HOME
+  const originalWarning = vscode.window.showWarningMessage
+  const confirmations: string[] = []
+  let confirm = false
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = previousHome
+    vscode.window.showWarningMessage = originalWarning
+    await rm(dir, { recursive: true, force: true })
+  })
+  process.env.XDG_CONFIG_HOME = configHome
+  vscode.window.showWarningMessage = (async (message: string) => {
+    confirmations.push(message)
+    return confirm ? "删除" : undefined
+  }) as typeof vscode.window.showWarningMessage
+  await mkdir(configDir, { recursive: true })
+  await writeFile(workspace, `// workspace comment\n${JSON.stringify(workspaceConfig(), null, 2)}\n`)
+  await writeFile(global, `// global comment\n${JSON.stringify(globalConfig(), null, 2)}\n`)
+  await writeFile(olderGlobal, JSON.stringify({ provider: { custom: { models: { one: { name: "Older model" } } } } }))
 
   const runtime: Record<string, unknown> = {
     workspaceId: "workspace",
-    dir: "/workspace",
+    dir,
     name: "Workspace",
     state: "ready",
     sdk: {
@@ -91,9 +128,9 @@ async function setup() {
         update: async ({ config }: { config: Record<string, unknown> }) => { updates.push({ scope: "global", config }); return { data: config } },
       } },
       config: {
-        get: async () => ({ data: workspaceConfig() }),
+        get: async () => ({ data: { ...globalConfig(), ...workspaceConfig() } }),
         update: async ({ config }: { config: Record<string, unknown> }) => { updates.push({ scope: "workspace", config }); return { data: config } },
-        providers: async () => ({ data: { providers: [], default: {} } }),
+        providers: async () => ({ data: { providers: [{ id: "global", models: { other: { id: "other" } } }, { id: "custom", models: { one: { id: "one" }, two: { id: "vendor/second-model" } } }], default: { custom: "one" } } }),
       },
       provider: { auth: async () => ({ data: {} }) },
       app: { agents: async () => ({ data: [
@@ -133,16 +170,12 @@ async function setup() {
 
   try {
     await openOpenCodeSettings(mgr)
-    while (pending) {
-      const current = pending
-      pending = undefined
-      await current
-    }
+    await settle()
   } finally {
     vscode.window.createWebviewPanel = originalCreate
   }
 
-  return { elements, sent, updates }
+  return { elements, sent, updates, settle, workspace, global, olderGlobal, confirmations, allowDeletion: () => { confirm = true }, dispatch: (message: SentMessage) => receive?.(message) }
 }
 
 function element(elements: Map<string, WebviewElement>, id: string) {
@@ -151,10 +184,14 @@ function element(elements: Map<string, WebviewElement>, id: string) {
   return found
 }
 
-test("defaults to the global scope and loads the global configuration", async () => {
-  const { elements } = await setup()
+test("defaults to the global scope and loads the global configuration", async (t) => {
+  const { elements } = await setup(t)
 
-  assert.equal(element(elements, "modelScope").value, "global")
+  for (const id of ["modelScope", "providerScope", "agentDefaultScope", "agentScope", "pluginScope", "jsonScope"]) {
+    assert.deepEqual(element(elements, id).options.map(option => option.value), ["global", "workspace"], id)
+    assert.equal(element(elements, id).value, "global", id)
+  }
+  assert.equal(JSON.parse(element(elements, "config").textContent).model, "global/other")
   assert.equal(element(elements, "provider").value, "global")
   assert.equal(element(elements, "model").value, "other")
   assert.equal(element(elements, "modelVariant").value, "low")
@@ -163,8 +200,8 @@ test("defaults to the global scope and loads the global configuration", async ()
   assert.equal(element(elements, "pane-plugins").hidden, true)
 })
 
-test("switching scope reloads models and tabs reveal one pane at a time", async () => {
-  const { elements } = await setup()
+test("switching scope reloads models and tabs reveal one pane at a time", async (t) => {
+  const { elements } = await setup(t)
 
   const scope = element(elements, "modelScope")
   scope.value = "workspace"
@@ -183,8 +220,8 @@ test("switching scope reloads models and tabs reveal one pane at a time", async 
   assert.equal(element(elements, "pane-plugins").hidden, false)
 })
 
-test("keeps provider and model forms collapsed until requested", async () => {
-  const { elements } = await setup()
+test("keeps provider and model forms collapsed until requested", async (t) => {
+  const { elements } = await setup(t)
 
   element(elements, "tab-providers").onclick?.()
   assert.equal(element(elements, "providerForm").hidden, true)
@@ -196,13 +233,13 @@ test("keeps provider and model forms collapsed until requested", async () => {
   assert.equal(element(elements, "providerForm").hidden, true)
 })
 
-test("installs plugins into the global configuration by default", async () => {
-  const { elements, sent, updates } = await setup()
+test("installs plugins into the global configuration by default", async (t) => {
+  const { elements, sent, updates, settle } = await setup(t)
 
   assert.equal(element(elements, "pluginScope").value, "global")
   element(elements, "installPlugins").onclick?.()
 
-  await new Promise((resolve) => setTimeout(resolve, 0))
+  await settle()
 
   const request = sent.find((message) => message.type === "installPlugins")
   assert.ok(request)
@@ -211,4 +248,94 @@ test("installs plugins into the global configuration by default", async () => {
   const saved = updates.find((update) => update.scope === "global")
   assert.ok(saved)
   assert.deepEqual(saved.config.plugin, ["global-plugin"])
+})
+
+test("workspace JSON and plugin saves exclude inherited global settings", async (t) => {
+  const { elements, workspace, global, updates, settle } = await setup(t)
+  const globalBefore = await readFile(global, "utf8")
+  const jsonScope = element(elements, "jsonScope")
+  jsonScope.value = "workspace"
+  jsonScope.events.get("change")?.()
+  const snapshot = JSON.parse(element(elements, "config").textContent)
+  assert.equal(snapshot.model, "custom/one")
+  assert.equal(snapshot.small_model, undefined, "small_model is defined only globally")
+
+  const pluginScope = element(elements, "pluginScope")
+  pluginScope.value = "workspace"
+  pluginScope.events.get("change")?.()
+  element(elements, "pluginInput").value = "project-addon"
+  element(elements, "addPlugin").onclick?.()
+  element(elements, "installPlugins").onclick?.()
+  await settle()
+  const saved = await readFile(workspace, "utf8")
+  assert.match(saved, /workspace comment/)
+  assert.deepEqual(JSON.parse(saved.slice(saved.indexOf("{"))).plugin, ["workspace-plugin", "project-addon"])
+  assert.doesNotMatch(saved, /small_model|global-plugin/)
+  assert.equal(await readFile(global, "utf8"), globalBefore)
+  assert.equal(updates.length, 0)
+})
+
+test("deletes only definitions and references in the confirmed scope, preserving JSONC and other layers", async (t) => {
+  const { elements, global, olderGlobal, workspace, updates, confirmations, allowDeletion, dispatch, settle } = await setup(t)
+  const pick = (list: string, id: string) => {
+    const row = element(elements, list).children.find(item => item.children[1]?.textContent.split(" · ")[0] === id)
+    assert.ok(row, `expected ${id} in ${list}`)
+    row.onclick?.()
+  }
+  const originalGlobal = await readFile(global, "utf8")
+  const originalWorkspace = await readFile(workspace, "utf8")
+  element(elements, "tab-providers").onclick?.()
+  pick("providerList", "custom")
+  pick("editModels", "two")
+  assert.equal(element(elements, "deleteModel").hidden, true, "workspace-only model cannot be deleted in global scope")
+  pick("editModels", "one")
+  assert.equal(element(elements, "deleteModel").hidden, false)
+  element(elements, "deleteModel").onclick?.()
+  await settle()
+  assert.match(confirmations.at(-1) ?? "", /全局.*custom\/one/)
+  assert.equal(await readFile(global, "utf8"), originalGlobal)
+
+  allowDeletion()
+  element(elements, "deleteModel").onclick?.()
+  await settle()
+  const savedGlobal = await readFile(global, "utf8")
+  assert.match(savedGlobal, /global comment/)
+  assert.doesNotMatch(savedGlobal, /small_model|"one"/)
+  assert.doesNotMatch(await readFile(olderGlobal, "utf8"), /"one"/)
+  assert.equal(await readFile(workspace, "utf8"), originalWorkspace)
+  pick("editModels", "one") // still defined locally; only the global definition was removed
+  assert.equal(element(elements, "deleteModel").hidden, true)
+
+  element(elements, "deleteProvider").onclick?.()
+  await settle()
+  const withoutGlobalProvider = await readFile(global, "utf8")
+  assert.doesNotMatch(withoutGlobalProvider, /"custom"/)
+  assert.equal(await readFile(workspace, "utf8"), originalWorkspace)
+
+  const scope = element(elements, "providerScope")
+  scope.value = "workspace"
+  scope.events.get("change")?.()
+  pick("providerList", "global")
+  assert.equal(element(elements, "deleteProvider").hidden, true)
+  await dispatch({ type: "deleteProvider", scope: "workspace", providerID: "global" })
+  assert.equal(await readFile(workspace, "utf8"), originalWorkspace)
+  pick("providerList", "custom")
+  pick("editModels", "two")
+  assert.equal(element(elements, "deleteModel").hidden, false, "deletion uses the config key rather than the API model ID")
+  element(elements, "deleteModel").onclick?.()
+  await settle()
+  assert.doesNotMatch(await readFile(workspace, "utf8"), /"two"/)
+  assert.ok(!element(elements, "editModels").children.some(item => item.children[1]?.textContent.split(" · ")[0] === "two"), "stale catalog must not re-add a deleted model")
+  assert.equal(element(elements, "deleteProvider").hidden, false)
+  element(elements, "deleteProvider").onclick?.()
+  await settle()
+  const savedWorkspace = await readFile(workspace, "utf8")
+  assert.match(confirmations.at(-1) ?? "", /当前工作区.*custom/)
+  assert.match(savedWorkspace, /workspace comment/)
+  assert.deepEqual(JSON.parse(savedWorkspace.slice(savedWorkspace.indexOf("{"))), {
+    default_agent: "build", plugin: ["workspace-plugin"], agent: { build: { description: "Keep me" } }, provider: {},
+  })
+  assert.equal(await readFile(global, "utf8"), withoutGlobalProvider)
+  assert.equal(updates.length, 0, "deletion must not send deep merge PATCH requests")
+  assert.ok(!element(elements, "providerList").children.some(item => item.children[1]?.textContent.startsWith("custom ·")), "stale server catalog must not re-add a deleted provider")
 })

@@ -123,6 +123,13 @@ describe("OpenCode config helpers", () => {
     ])
   })
 
+  test("editing a model by its config key preserves the upstream model ID", () => {
+    const config = { provider: { custom: { models: { alias: { id: "vendor/actual", name: "Before" } } } } }
+    assert.deepEqual(setProviderModel(config, "custom", { modelID: "alias", modelName: "After" }), {
+      provider: { custom: { models: { alias: { id: "vendor/actual", name: "After" } } } },
+    })
+  })
+
   test("redacts credentials from JSON display and clipboard data", () => {
     assert.deepEqual(redactConfigSecrets({
       provider: { custom: { options: { apiKey: "secret", baseURL: "https://api.example" } } },

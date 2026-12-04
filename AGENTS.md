@@ -1,186 +1,180 @@
-# OpenCode Enhanced UI
+# OpenCode Enhanced UI 项目说明与开发规范
 
-This repo is the enhanced standalone VS Code extension for browsing and operating OpenCode sessions per workspace folder. It starts `opencode serve` for each workspace, shows grouped sessions in the Activity Bar sidebar, opens session tabs with a local webview UI, and adds enhanced workflows such as search, tags, subagents, theme presets, and status bar entry points. The local `opencode/` directory is only a symlink to the upstream repo for reference; do not import from it, depend on it at runtime, or commit it.
+## 项目定位
 
-- `src/`: extension source code
-  - `src/core/`: workspace runtime, SDK access, capabilities, commands, launch context, event streaming, session state, tags, status bar, and tab orchestration
-  - `src/sidebar/`: TreeDataProvider, tree items, focused session tracking, subagent activity, tree sync, and sidebar webviews for todo, diff, subagents, and session companion views
-  - `src/panel/`: session panel provider, serializer, shared reducers/helpers, host-side controller logic, and the panel webview app and HTML shell
-  - `src/bridge/`: typed host/webview message contracts and panel constants
-- `src/test/`: cross-module, integration-style, parity, and extension-level regression tests
-- `images/`: extension icons and activity bar assets
-- `dist/`: compiled extension and webview bundle output
-- `README.md`: user-facing product overview, commands, settings, and workflows
-- `package.json`: extension manifest, commands, views, menus, activation events, settings, and build scripts
-- `AGENTS.md`: instructions for agentic coding agents in this repository
-- `.memory/`: local memory log, git ignored
-- `opencode/`: local upstream symlink for reference only, git ignored
+本仓库是独立的 VS Code 扩展 `meishan.opencode-enhanced-ui`，当前版本为 **0.2.8**。
 
-## General Working Principles
+项目面向 OpenCode **v1**。已在 **OpenCode 1.18.32** 上实测通过服务启动与健康检查、会话创建与列表查询、配置读取和全局配置写入。修改 SDK 调用、配置接口、`opencode serve` 生命周期或事件协议时，优先在 `1.18.32` 上验证涉及的路径。
 
-These guidelines are intended to reduce common LLM coding mistakes. Apply them together with the repository-specific rules below. When a rule below is more specific, follow the more specific rule.
+扩展的主要职责：
 
-**Tradeoff**: These guidelines bias toward caution over speed. For trivial tasks, use judgment.
+- 每个工作区文件夹启动并管理一个 `opencode serve` 进程；Remote SSH 时由远程扩展主机启动。
+- 在活动栏中按工作区文件夹显示会话。
+- 在编辑器标签页中打开会话。
+- 在辅助侧栏中提供交互式会话视图。
+- 提供 Todo、Modified Files、Subagents 辅助视图。
+- 提供会话搜索、标签、上下文操作、模型切换和状态栏入口。
+- 提供 OpenCode 图形化设置中心。
 
-### 1. Think Before Coding
+如本地存在指向上游 OpenCode 的 `opencode/` 符号链接，它仅供参考。不从中导入代码，不把它作为运行时依赖，不对其执行本仓库的命令，不提交它。
 
-**Don't assume. Don't hide confusion. Surface tradeoffs.**
+## 工作约定
 
-Before implementing:
-- State assumptions explicitly. If uncertain, ask.
-- If multiple interpretations exist, present them instead of picking silently.
-- If a simpler approach exists, say so.
-- If something is unclear, stop, name what is confusing, and ask.
+- 先核对现有实现和用户需求。实现功能或修复问题前先说明方案并确认；多步骤任务列出待办和验证方式。
+- 改动限于任务所需，遵循现有结构和风格，不顺手重构无关代码。
+- 只有用户明确要求或授权时才编辑本文件。
 
-### 2. Simplicity First
+## 重要文件和目录
 
-**Write the minimum code that solves the problem. Nothing speculative.**
+- `src/extension.ts`：扩展激活、组件装配和停用。
+- `src/core/`：
+  - `workspace.ts`：按工作区管理运行时。
+  - `server.ts`：启动和停止 `opencode serve`。
+  - `sdk.ts`：OpenCode SDK 适配和项目类型。
+  - `events.ts`：多工作区事件流。
+  - `session.ts`：会话存储和刷新。
+  - `commands.ts`：VS Code 命令注册。
+  - `open-code-settings.ts`：OpenCode 设置 Webview 和 Host 消息处理。
+  - `opencode-config.ts`：配置纯函数、Provider 合并、模型和 JSON 脱敏。
+  - `opencode-settings-files.ts`：Global/Workspace 配置文件读取、JSONC 修改和 Provider/Model 删除。
+  - `settings.ts`：扩展设置、OpenCode 路径和代理。
+- `src/sidebar/`：会话树、聚焦会话、Todo、Modified Files、Subagents、Session 视图。
+- `src/panel/`：会话面板 Host、Controller、Reducer、Serializer 和 React Webview。
+- `src/bridge/`：扩展宿主与会话 Webview 的类型化消息协议。
+- `src/test/`：跨模块、集成、设置和扩展回归测试。
+- `test/e2e/`：VS Code Extension Host 端到端测试。
+- `test/browser/`：Webview 浏览器测试。
+- `package.json`：命令、视图、菜单、激活事件、设置和脚本的唯一清单来源。
+- `README.md`：当前版本的中文用户文档。
+- `CHANGELOG.md`：版本变更记录。
 
-- No features beyond what was asked.
-- No abstractions for single-use code.
-- No flexibility or configurability that was not requested.
-- No error handling for impossible scenarios.
-- If 200 lines could be 50, simplify.
+## OpenCode v1.18.32 约束
 
-Ask yourself: would a senior engineer say this is overcomplicated? If yes, simplify.
+- `package.json` 固定 `@opencode-ai/sdk` 为 `1.4.3`，`src/core/sdk.ts` 使用其中的 `@opencode-ai/sdk/v2/client`。`v2` 是 SDK 客户端入口；运行的 OpenCode CLI 仍是 v1。
+- 工作区 SDK 调用必须显式传递 `directory: rt.dir`。
+- 不要把工作区 SDK 返回的继承配置当成工作区文件中的可写配置。
+- OpenCode 设置中心默认查看和编辑「全局」；写入「当前工作区」必须由用户显式选择。界面的默认范围不改变 OpenCode 的工作区覆盖规则。
+- 删除供应商或模型前须确认，只修改选定范围内的定义，并清理同一范围内对该项的默认模型、小模型和智能体模型引用。
+- JSON 配置预览和复制内容必须脱敏。
+- 插件默认保存到全局；保存并加载插件时重启选中的工作区服务。
+- OpenCode 配置文件可能是 JSON 或 JSONC。全局图形设置和插件保存走 SDK；工作区写入以及按范围删除使用 `opencode-settings-files.ts`，保留未涉及的注释和字段。
 
-### 3. Surgical Changes
+## 用户可见命令
 
-**Touch only what you must. Clean up only your own mess.**
+命令 ID 在 `package.json` 中声明，Host 实现位于 `src/core/commands.ts`。修改命令时必须同时更新实现、Manifest、测试和 `README.md`。
 
-When editing existing code:
-- Do not improve adjacent code, comments, or formatting unless required by the task.
-- Do not refactor things that are not broken.
-- Match the existing style, even if you would do it differently.
-- If you notice unrelated dead code, mention it instead of deleting it.
+主要入口：
 
-When your changes create orphans:
-- Remove imports, variables, or functions that your changes made unused.
-- Do not remove pre-existing dead code unless asked.
+- `OpenCode: Open OpenCode Settings`：打开 OpenCode 五标签设置中心。
+- `OpenCode: Open Extension Settings`：打开扩展自身的 VS Code 设置。
+- `OpenCode: Check Environment`：检查当前扩展主机的 OpenCode。
+- `OpenCode: Open Output`：打开 `OpenCode UI` 输出。
+- `OpenCode: Restart Workspace Server`：重启当前工作区服务。
+- `OpenCode: New Session`、`OpenCode: Open Session`、`OpenCode: Quick New Session`：会话入口。
+- `OpenCode: Search Sessions`、`OpenCode: Manage Session Tags`、`OpenCode: Filter Sessions By Tag`：会话组织。
+- `OpenCode: Ask About Selection`、`OpenCode: Ask About Current File`、`OpenCode: Ask About Selected Files`：上下文入口。
 
-The test: every changed line should trace directly to the user's request.
+完整命令、View、菜单、设置和激活事件以 `package.json` 为准。
 
-### 4. Goal-Driven Execution
+## 开发环境
 
-**Define success criteria and verify them.**
+- 包管理器：Bun，项目声明 `bun@1.3.10`。
+- VS Code API 最低版本：`1.94.0`。
+- TypeScript：严格模式，目标 ES2022，Node16 模块解析。
+- VSIX 打包工具当前要求 Node.js 22 或更高版本。
 
-Transform tasks into verifiable goals:
-- Add validation -> write tests for invalid inputs, then make them pass.
-- Fix a bug -> write a test that reproduces it, then make it pass.
-- Refactor code -> ensure tests pass before and after.
+安装依赖：
 
-For multi-step tasks, state a brief plan:
-
-```text
-1. [Step] -> verify: [check]
-2. [Step] -> verify: [check]
-3. [Step] -> verify: [check]
+```bash
+bun install
 ```
 
-Strong success criteria let you loop independently. Weak criteria like "make it work" require constant clarification.
+## 构建、测试和打包
 
-## MOST IMPORTANT RULES
+开发构建：
 
-- DO NOT modify AGENTS.md unless the user permits it by explicitly asking you to do so.
-- When you adding new feature or fixing a bug, please consider about how to minimize the impact on the existing code, which means modify codes as less as possible.
-- When you want to ask user for making decisions, if there is a `question` tool or `ask_user` tool, prefer to use it instead of asking the user directly. If there is no suitable tool, ask the user directly.
-- Before making any changes, write a TODO list to remind yourself to implement the features later, if there is a `todo` tool, prefer to use it instead of writing the TODO list manually.
-- Before you start writing code, you need to inform the user of the solution you intend to adopt. Only after discussing and confirming with the user should you begin the work. And also remember that DO NOT ASK ANY QUESTIONS IN SUBAGENTS.
-- Test-driven development is required for every feature, bug fix, and behavior change. Write the test first, verify it fails for the expected reason, then implement the minimal code needed to make it pass.
-- Refactors must be protected by tests before changing production code. If the current behavior is not covered, add or update characterization tests first, then refactor while keeping the test suite green.
-- Exceptions are limited to throwaway prototypes, generated code, or configuration-only changes, and should be called out explicitly to the user before proceeding.
+```bash
+bun run compile
+```
 
-## Run / Build / Lint / Test
+等价于：
 
-- Package manager: `bun` (`packageManager: bun@1.3.10`).
-- Install dependencies: `bun install`.
-- Main development validation: `bun run check-types && bun run lint && bun run compile`.
-- Type-check only: `bun run check-types`.
-- Lint only: `bun run lint`.
-- Development build: `bun run compile`.
-- Production package build: `bun run package`.
-- Prepublish hook: `bun run vscode:prepublish`.
-- Watch esbuild bundle: `bun run watch:esbuild`.
-- Watch TypeScript only: `bun run watch:tsc`.
-- Current test command: `bun run test`.
-- Default test scope: `bun run test` runs `bun test ./src/panel ./src/test` so only this extension's local tests run, not the upstream `opencode/` symlink tree.
-- Current single-test support: `bun test path/to/file.test.ts`.
-- Test placement convention:
-  - Keep module-local unit tests next to the code they cover, such as `src/panel/**/foo.test.ts`.
-  - Put cross-module, integration-style, and parity tests under `src/test/`.
-  - Do not add new tests under the local `opencode/` symlink.
-- Commands, views, menus, activation events, and settings are declared in `package.json`. When changing any of them, update the implementation, manifest entries, and impacted tests together.
-- Build pipeline details from `package.json`:
-  - `compile`: runs type-check, lint, then `node esbuild.js`
-  - `package`: runs type-check, lint, then `node esbuild.js --production`
-- Prefer validating code changes before handing work back, especially for edits under `src/core/`, `src/panel/`, `src/sidebar/`, or `src/bridge/`.
-- No Cursor rules were found in `.cursor/rules/` or `.cursorrules` as of this file update.
-- No Copilot rules were found in `.github/copilot-instructions.md` as of this file update.
-- Do not run repo workflow commands against the local `opencode/` symlink.
+```bash
+bun run check-types && bun run lint && node esbuild.js
+```
 
-## Code Style
+生产构建：
 
-- Language and toolchain:
-  - The repo is TypeScript-first with React TSX for webviews and CSS for styling.
-  - `tsconfig.json` uses `strict: true`, `module: Node16`, `moduleResolution: Node16`, `target: ES2022`, and `jsx: react-jsx`.
-  - Preserve strict typing; do not weaken types with `any`, broad casts, or untyped message payloads.
-- Imports:
-  - Keep imports simple: external modules first, then local relative imports.
-  - Use `import * as vscode from "vscode"` for VS Code APIs.
-  - Use `import type` for type-only imports when possible.
-  - Prefer short relative paths that match the existing folder structure; do not introduce alias systems casually.
-- Formatting:
-  - Match the existing style: double quotes, semicolons omitted, and 2-space indentation.
-  - Prefer small functions, early returns, and lightweight helpers over deep nesting.
-  - Keep lines readable; extract helpers instead of piling on conditional branches.
-  - Add comments only when a block is not obvious from surrounding code.
-- Naming:
-  - Classes, React components, and exported types use PascalCase.
-  - Functions, methods, variables, fields, and hooks use camelCase.
-  - Keep command ids, view ids, and panel ids in the existing `opencode-ui.*` namespace.
-  - Reuse domain names already established in the repo such as `mgr`, `rt`, `dir`, `sessionId`, `workspaceName`, `panel`, and `snapshot`.
-- Types and contracts:
-  - Keep host/webview protocol changes synchronized across `src/bridge/types.ts`, panel host code, and webview consumers.
-  - Define explicit message shapes and prefer discriminated unions for host/webview traffic and runtime events.
-  - Keep SDK-facing shapes centralized in `src/core/sdk.ts` when extending OpenCode API data.
-  - Avoid optional state that can be derived cheaply; compute derived values in helpers/selectors where practical.
-- Error handling:
-  - Prefer early guards for missing workspace folders, runtime state, SDK availability, panel state, or session data.
-  - Convert unknown errors into readable strings before showing them to users.
-  - User-facing failures should usually go through `vscode.window.showErrorMessage` or `vscode.window.showInformationMessage`.
-  - Operational details and recovery notes should also be written to the `OpenCode UI` output channel when helpful.
-  - Keep reconnection, refresh, and fallback paths explicit in runtime and event-stream code.
-- VS Code extension structure:
-  - Keep extension activation, server lifecycle, SDK access, event streaming, and session orchestration in `src/core/`.
-  - Keep sidebar rendering and tree concerns in `src/sidebar/`.
-  - Keep session panel host lifecycle, reducer/controller logic, and serializer behavior in `src/panel/`.
-  - Keep bridge contracts in `src/bridge/`; do not scatter duplicated message types across the repo.
-- Webview and UI rules:
-  - Keep the local webview implementation independent from the upstream `opencode/` codebase.
-  - You may study the symlinked upstream repo for ideas, but do not import from it or copy large subsystems wholesale.
-  - Favor incremental UI changes that preserve current behavior, visual semantics, and host/webview protocol meaning.
-  - Keep CSS split by concern and place new selectors in the closest existing stylesheet instead of creating overlapping rule sets.
-  - Do not add `@media (prefers-reduced-motion)` queries. Animations must always play regardless of OS accessibility settings.
-- Session and workspace behavior:
-  - Always preserve the `dir` dimension; this extension is designed around per-workspace runtimes.
-  - Keep one session panel per `dir + sessionId`.
-  - When calling workspace-scoped session APIs, pass `directory: rt.dir` explicitly.
-  - Avoid changes that blur responsibilities between runtime management, session state, sidebar state, and panel state.
-- React and state patterns:
-  - Follow existing functional component and hook patterns in `src/panel/webview/` and `src/sidebar/webview/`.
-  - Keep local state minimal and derive display state from snapshots where possible.
-  - Prefer passing typed callbacks and small props objects over loose bags of optional values.
-- Lint-driven conventions and hygiene:
-  - Unused parameters that must exist should be prefixed with `_` to satisfy ESLint.
-  - Do not leave dead locals, stale imports, or commented-out code behind.
-  - Avoid unrelated file churn during focused refactors or bug fixes.
-  - Never commit `opencode/` or `.memory/`.
-  - Treat `package.json`, `README.md`, and the current `src/` structure as the source of truth for commands, views, settings, and architecture.
-  - If you change user-visible commands, settings, views, labels, or workflows, update `README.md` and `AGENTS.md` when those descriptions become stale.
-  - If you change workflow assumptions or repo commands, update this file accordingly.
+```bash
+bun run package
+```
 
-## Git Commit Message Style
+该脚本会执行类型检查、Lint、生产构建和 `test/extension-activation.cjs` 命令注册检查。
 
-The git commit message style should be composed of two parts: title and body. The title should be `<type>: <subject>` (such as `feat: add new feature` or `fix: fix bug`). The body should be the detailed description of the changes in list format.
+创建 VSIX：
 
-It's important that DO NOT include any symbol like $ or ` in the title or body. This would cause the bash shell to interpret the title or body as a command or a code block.
+```bash
+bunx @vscode/vsce package
+```
+
+测试：
+
+```bash
+bun run test
+bun test path/to/file.test.ts
+bun test src/core/opencode-config.test.ts src/test/open-code-settings.test.ts
+bun run test:e2e
+```
+
+`bun run test` 默认只运行 `src/panel` 和 `src/test`。其他目录中的单测要显式指定路径，例如上面的 `src/core/opencode-config.test.ts`。
+
+其他检查：
+
+```bash
+bun run parity:composer
+bun run parity:integration
+bun run parity:upstream
+bun run parity:upstream:golden
+```
+
+使用 VS Code 按 `F5` 可以启动 **Run OpenCode UI Extension** 扩展开发主机。
+
+## 测试放置规则
+
+- 模块局部测试放在被测模块附近。
+- 跨模块、集成和扩展回归测试放在 `src/test/`。
+- VS Code Extension Host 测试放在 `test/e2e/`。
+- Webview 浏览器测试放在 `test/browser/`。
+- 不要在 `opencode/` 符号链接下新增测试。
+- 新增功能、修复 Bug 或改变行为时，必须先写测试并验证测试按预期失败，再修改生产代码。
+- 重构前用现有测试保护行为；覆盖不足时，先补充能验证现有行为的测试。
+
+## 代码规范
+
+- TypeScript 和 React TSX 使用严格类型，不使用无必要的 `any`、宽泛类型或无依据的类型断言。
+- 外部 import 在前，本地相对路径 import 在后；VS Code API 使用 `import * as vscode from "vscode"`。
+- 双引号、无分号、2 空格缩进，保持现有代码风格。
+- 优先使用小函数、提前返回和明确的数据流。
+- Host/Webview 消息必须保持类型、发送端和接收端同步。
+- SDK 类型集中在 `src/core/sdk.ts`；不要在多个模块复制 SDK 数据结构。
+- 会话编辑器面板以 `(workspaceId, sessionId)` 为键，会话引用保留 `dir` 供 SDK 请求使用。
+- 用户错误通过 VS Code 消息显示，运行细节写入 `OpenCode UI` 输出。
+- 不要新增 `@media (prefers-reduced-motion)`，项目要求动画保持可见。
+- 不要留下未使用 import、死变量、注释掉的代码或无关重构。
+
+## 文档和 Manifest 同步
+
+以下内容改变时必须同步更新：
+
+- `package.json` 命令、View、菜单、激活事件、设置。
+- `README.md` 当前用户行为和安装说明。
+- `CHANGELOG.md` 版本变更。
+- `AGENTS.md` 当前架构、命令、测试和工作流。
+
+`CLAUDE.md` 不属于本项目配置，已删除。不要重新创建。
+
+## Git 和安全
+
+- 不要提交 `opencode/`、`.memory/`、`dist/`、VSIX 临时产物或敏感配置。
+- 不要提交 API Key、Token、密码或真实 OpenCode 配置。
+- Commit 标题使用 `<type>: <subject>`，例如 `docs: update current Chinese documentation`。

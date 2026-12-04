@@ -82,8 +82,8 @@ export async function updatePanelColorScheme(colorScheme: PanelColorScheme) {
   await vscode.workspace.getConfiguration(SECTION).update(PANEL_COLOR_SCHEME_KEY, normalizePanelColorScheme(colorScheme), vscode.ConfigurationTarget.Global)
 }
 
-export function openSettingsQuery() {
-  return "@ext:lantingxin.opencode-enhanced-ui"
+export function openSettingsQuery(extensionId: string) {
+  return `@ext:${extensionId}`
 }
 
 export function proxyRestartMessage() {

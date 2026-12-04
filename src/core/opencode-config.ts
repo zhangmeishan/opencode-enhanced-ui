@@ -184,7 +184,7 @@ export function setProviderModel(config: OpenCodeConfig, providerID: string, inp
           ...models,
           [input.modelID]: {
             ...existingModel,
-            id: input.modelID,
+            id: existingModel.id ?? input.modelID,
             name: input.modelName,
             ...(input.variants?.length ? {
               variants: {

@@ -1,5 +1,7 @@
 import * as vscode from "vscode"
-import { getModelVariant, mergeProviders, modelConfigValue, redactConfigSecrets, resolveSettingsModel, saveOpenCodeConfig, setAgentModelVariant, setConfigModel, setConfigPlugins, setProviderMeta, setProviderModel, setModelVariant } from "./opencode-config"
+import { getModelVariant, mergeProviders, modelConfigValue, parseModelConfigValue, redactConfigSecrets, resolveSettingsModel, saveOpenCodeConfig, setAgentModelVariant, setConfigModel, setConfigPlugins, setProviderMeta, setProviderModel, setModelVariant } from "./opencode-config"
+import { deleteSettingsDefinition, editWorkspaceSettings, readSettingsConfig, type SettingsDeletion } from "./opencode-settings-files"
+import type { Client } from "./sdk"
 import type { WorkspaceManager } from "./workspace"
 
 export async function openOpenCodeSettings(mgr: WorkspaceManager) {
@@ -19,33 +21,48 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
   const panel = vscode.window.createWebviewPanel("opencode-ui.settings", "OpenCode Settings", vscode.ViewColumn.Active, {
     enableScripts: true,
   })
+  const deletions = new WeakMap<Client, SettingsDeletion[]>()
   const load = async () => {
     const runtime = mgr.get(selected.workspaceId)
     if (!runtime?.sdk || runtime.state !== "ready") {
       throw new Error("The OpenCode workspace server is unavailable. Refresh once it is ready.")
     }
-    const [global, workspace, providers, auth, agents] = await Promise.all([
-      runtime.sdk.global.config.get(),
+    const [globalConfig, workspaceConfig, effective, providers, auth, agents] = await Promise.all([
+      readSettingsConfig(runtime.dir, "global"),
+      readSettingsConfig(runtime.dir, "workspace"),
       runtime.sdk.config.get({ directory: runtime.dir }),
       runtime.sdk.config.providers({ directory: runtime.dir }),
       runtime.sdk.provider.auth({ directory: runtime.dir }),
       runtime.sdk.app.agents({ directory: runtime.dir }),
     ])
-    const globalConfig = asConfig(global.data)
-    const workspaceConfig = asConfig(workspace.data)
     const providerData = providers.data
-    const mergedProviders = mergeProviders(providerData?.providers ?? [], globalConfig, workspaceConfig)
-    const selectedModel = resolveSettingsModel(workspaceConfig, globalConfig, providerData?.default, mergedProviders)
+    // A running OpenCode process may still have the old catalog cached. Restore
+    // definitions from the remaining config layers after filtering that catalog.
+    const removed = deletions.get(runtime.sdk) ?? []
+    const catalog = (providerData?.providers ?? []).flatMap(({ id, name, source, models }) => {
+      const targets = removed.filter(target => target.providerID === id)
+      if (targets.some(target => target.modelID === undefined)) return []
+      return [{ id, name, source, models: Object.fromEntries(Object.entries(models ?? {}).filter(([key]) => !targets.some(target => target.modelID === key))) }]
+    })
+    const mergedProviders = mergeProviders(catalog, globalConfig, workspaceConfig)
+    const defaults = Object.fromEntries(Object.entries(providerData?.default ?? {}).filter(([providerID, modelID]) =>
+      mergedProviders.some(provider => provider.id === providerID && Object.values(provider.models ?? {}).some(model => model.id === modelID))))
+    const configuredModel = resolveSettingsModel(workspaceConfig, globalConfig, undefined, mergedProviders)
+    const effectiveModel = parseModelConfigValue(effective.data?.model)
+    const selectedModel = configuredModel ?? (effectiveModel && mergedProviders.some(provider => provider.id === effectiveModel.providerID
+      && Object.values(provider.models ?? {}).some(model => model.id === effectiveModel.modelID))
+      ? { ...effectiveModel, source: "opencode-default" as const }
+      : resolveSettingsModel(undefined, undefined, defaults, mergedProviders))
     panel.webview.postMessage({
       type: "state",
       payload: {
         globalConfig: redactConfigSecrets(globalConfig),
         workspaceConfig: redactConfigSecrets(workspaceConfig),
         providers: mergedProviders,
-        defaults: providerData?.default ?? {},
+        defaults,
         auth: auth.data ?? {},
         agents: agents.data ?? [],
-        providerMeta: providerMeta(globalConfig, workspaceConfig),
+        providerMeta: { global: providerMeta(globalConfig), workspace: providerMeta(globalConfig, workspaceConfig) },
         selectedModel,
         selectedVariant: selectedModel ? getModelVariant(workspaceConfig, selectedModel.providerID, selectedModel.modelID)
           ?? getModelVariant(globalConfig, selectedModel.providerID, selectedModel.modelID) : undefined,
@@ -53,6 +70,7 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
     })
   }
 
+  let deleting = false
   panel.webview.onDidReceiveMessage(async (message: {
     type?: string
     mode?: "provider" | "modelDef" | "model" | "general" | "agent"
@@ -86,6 +104,41 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
     }
     if (message.type === "showOutput") {
       await vscode.commands.executeCommand("opencode-ui.openOutput")
+      return
+    }
+    const scope = message.scope === "workspace" ? "workspace" : "global"
+    if (deleting) return
+    if (message.type === "deleteProvider" || message.type === "deleteModel") {
+      deleting = true
+      try {
+        if (!runtime?.sdk || runtime.state !== "ready") throw new Error("OpenCode 工作区服务尚未就绪，请刷新后重试。")
+        const providerID = message.providerID
+        const modelID = message.type === "deleteModel" ? message.modelID : undefined
+        if (typeof providerID !== "string" || !providerID.trim() || (message.type === "deleteModel" && (typeof modelID !== "string" || !modelID.trim()))) {
+          throw new Error("请选择要删除的供应商或模型。")
+        }
+        const scopeName = scope === "global" ? "全局" : "当前工作区"
+        const label = modelID ? `模型「${providerID}/${modelID}」` : `供应商「${providerID}」及其模型`
+        const action = await vscode.window.showWarningMessage(`从${scopeName}配置中删除${label}？`, {
+          modal: true, detail: "此范围内引用该项的默认模型、小模型和智能体模型设置也会清除。",
+        }, "删除")
+        if (action !== "删除") return
+        const target = { providerID, modelID }
+        await deleteSettingsDefinition(runtime.dir, scope, target)
+        deletions.set(runtime.sdk, [...(deletions.get(runtime.sdk) ?? []), target])
+        await load()
+        panel.webview.postMessage({ type: "deleted", message: `已从${scopeName}配置删除${label}。` })
+        void Promise.resolve(vscode.window.showInformationMessage("配置已更新。请在任务结束后重启 OpenCode 服务以应用改动。", "重启服务"))
+          .then(async (restart) => {
+            if (restart !== "重启服务") return
+            await mgr.restart(selected.workspaceId)
+            await load()
+          }).catch((error) => panel.webview.postMessage({ type: "error", message: errorText(error) }))
+      } catch (error) {
+        panel.webview.postMessage({ type: "error", message: errorText(error) })
+      } finally {
+        deleting = false
+      }
       return
     }
     if (message.type === "authorize" && message.providerID && runtime?.sdk) {
@@ -125,52 +178,51 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
     }
     if (message.type === "saveGraphical" && runtime?.sdk) {
       try {
-        const scope = message.scope === "global" ? "global" : "workspace"
-        const current = scope === "global"
-          ? asConfig((await runtime.sdk.global.config.get()).data)
-          : asConfig((await runtime.sdk.config.get({ directory: runtime.dir })).data)
-        let next = { ...current }
-        if (message.mode === "provider") {
-          if (!message.providerID || !message.providerName || !message.baseURL) {
-            throw new Error("Provider ID, name and API Base URL are required to save a provider.")
+        const update = (current: Record<string, unknown>) => {
+          if (message.mode === "provider") {
+            if (!message.providerID || !message.providerName || !message.baseURL) {
+              throw new Error("Provider ID, name and API Base URL are required to save a provider.")
+            }
+            return setProviderMeta(current, {
+              id: message.providerID,
+              name: message.providerName,
+              baseURL: message.baseURL,
+              apiKey: message.apiKey || undefined,
+            })
           }
-          next = setProviderMeta(next, {
-            id: message.providerID,
-            name: message.providerName,
-            baseURL: message.baseURL,
-            apiKey: message.apiKey || undefined,
-          })
-        } else if (message.mode === "modelDef") {
-          if (!message.providerID || !message.modelID) {
-            throw new Error("Select a provider and enter a model ID to save a model.")
+          if (message.mode === "modelDef") {
+            if (!message.providerID || !message.modelID) {
+              throw new Error("Select a provider and enter a model ID to save a model.")
+            }
+            return setProviderModel(current, message.providerID, {
+              modelID: message.modelID,
+              modelName: message.modelName?.trim() || message.modelID,
+              contextLength: message.contextLength,
+              outputLength: message.outputLength,
+              variants: message.variants,
+            })
           }
-          next = setProviderModel(next, message.providerID, {
-            modelID: message.modelID,
-            modelName: message.modelName?.trim() || message.modelID,
-            contextLength: message.contextLength,
-            outputLength: message.outputLength,
-            variants: message.variants,
-          })
-        } else if (message.mode === "agent") {
-          if (!message.agentName || !message.agentProviderID || !message.agentModelID) {
-            throw new Error("Select an agent, provider and model to save the agent model.")
+          if (message.mode === "agent") {
+            if (!message.agentName || !message.agentProviderID || !message.agentModelID) {
+              throw new Error("Select an agent, provider and model to save the agent model.")
+            }
+            return setAgentModelVariant(current, message.agentName, message.agentProviderID, message.agentModelID, message.agentVariant)
           }
-          next = setAgentModelVariant(next, message.agentName, message.agentProviderID, message.agentModelID, message.agentVariant)
-        } else if (message.mode === "general") {
-          if (message.defaultAgent !== undefined) {
-            next.default_agent = message.defaultAgent.trim() || undefined
+          if (message.mode === "general") {
+            const next = { ...current }
+            if (message.defaultAgent !== undefined) next.default_agent = message.defaultAgent.trim() || undefined
+            if (message.smallModel !== undefined) {
+              const model = parseModelConfigValue(message.smallModel)
+              next.small_model = model ? modelConfigValue(model.providerID, model.modelID) : undefined
+            }
+            return message.plugins ? setConfigPlugins(next, message.plugins.filter((plugin) => plugin.trim()).map(parsePluginValue)) : next
           }
-          if (message.smallModel !== undefined) {
-            next.small_model = modelConfigValue(message.smallModel.split("/")[0] ?? "", message.smallModel.split("/").slice(1).join("/"))
-          }
-          if (message.plugins) {
-            next = setConfigPlugins(next, message.plugins.filter((plugin) => plugin.trim()).map(parsePluginValue))
-          }
-        } else if (message.providerID && message.modelID) {
-          next = setConfigModel(next, message.providerID, message.modelID)
-          next = setModelVariant(next, message.providerID, message.modelID, message.variant)
+          if (!message.providerID || !message.modelID) throw new Error("Select a provider and model to save the default.")
+          const next = setConfigModel(current, message.providerID, message.modelID)
+          return message.variant === undefined ? next : setModelVariant(next, message.providerID, message.modelID, message.variant)
         }
-        await saveOpenCodeConfig(runtime.sdk, runtime.dir, scope, next)
+        if (scope === "workspace") await editWorkspaceSettings(runtime.dir, update)
+        else await saveOpenCodeConfig(runtime.sdk, runtime.dir, scope, update(await readSettingsConfig(runtime.dir, scope)))
         panel.webview.postMessage({ type: "saved" })
         if (scope === "workspace") {
           const action = await vscode.window.showInformationMessage("OpenCode workspace settings saved. Restart the workspace server to apply changes.", "Restart Server")
@@ -184,13 +236,10 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
     }
     if (message.type === "installPlugins" && runtime?.sdk) {
       try {
-        const scope = message.scope === "workspace" ? "workspace" : "global"
         panel.webview.postMessage({ type: "pluginProgress", status: "saving", message: `Saving plugin configuration to ${scope === "global" ? "global" : "workspace"} settings…` })
-        const current = scope === "global"
-          ? asConfig((await runtime.sdk.global.config.get()).data)
-          : asConfig((await runtime.sdk.config.get({ directory: runtime.dir })).data)
-        const next = setConfigPlugins(current, (message.plugins ?? []).filter((plugin) => plugin.trim()).map(parsePluginValue))
-        await saveOpenCodeConfig(runtime.sdk, runtime.dir, scope, next)
+        const plugins = (message.plugins ?? []).filter((plugin) => plugin.trim()).map(parsePluginValue)
+        if (scope === "workspace") await editWorkspaceSettings(runtime.dir, current => setConfigPlugins(current, plugins))
+        else await saveOpenCodeConfig(runtime.sdk, runtime.dir, scope, { plugin: plugins })
         panel.webview.postMessage({ type: "pluginProgress", status: "restarting", message: "Configuration saved. Restarting OpenCode to load plugins…" })
         await mgr.restart(selected.workspaceId)
         const restarted = mgr.get(selected.workspaceId)
@@ -223,7 +272,7 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
           agent: agent.name,
           model: agentModel,
           variant: message.agentVariant,
-          parts: [{ type: "text", text: `Install and configure this OpenCode plugin in the current workspace: ${pluginsDescription(message.plugins ?? [])}. Use the available tools to perform the installation/configuration. Report progress and any errors clearly.` }],
+          parts: [{ type: "text", text: `Install and configure these OpenCode plugins ${scope === "global" ? "in the global OpenCode configuration only" : "in the current workspace configuration only"}: ${pluginsDescription(message.plugins ?? [])}. Report progress and any errors clearly.` }],
         })
         const text = result.data?.parts?.filter((part) => part.type === "text").map((part) => part.text).join("\n") ?? "Agent completed without a text response."
         panel.webview.postMessage({ type: "agentResult", message: text })
@@ -235,10 +284,8 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
     if (message.type !== "copyJson" || !runtime?.sdk) return
 
     try {
-        const config = message.scope === "global"
-          ? JSON.stringify(asConfig((await runtime.sdk.global.config.get()).data), null, 2)
-          : JSON.stringify(asConfig((await runtime.sdk.config.get({ directory: runtime.dir })).data), null, 2)
-        await vscode.env.clipboard.writeText(JSON.stringify(redactConfigSecrets(JSON.parse(config)), null, 2))
+      const config = await readSettingsConfig(runtime.dir, scope)
+      await vscode.env.clipboard.writeText(JSON.stringify(redactConfigSecrets(config), null, 2))
       panel.webview.postMessage({ type: "copied" })
     } catch (error) {
       panel.webview.postMessage({ type: "error", message: errorText(error) })
@@ -281,6 +328,8 @@ button.primary{color:var(--vscode-button-foreground);background:var(--vscode-but
 button.primary:hover{background:var(--vscode-button-hoverBackground)}
 button.link{padding:6px 4px;color:var(--vscode-textLink-foreground);background:transparent}
 button.link:hover{color:var(--vscode-textLink-activeForeground);text-decoration:underline;background:transparent}
+button.danger{color:var(--vscode-errorForeground);background:transparent;border-color:var(--vscode-panel-border)}
+button.danger:hover{background:var(--vscode-toolbar-hoverBackground)}
 button:disabled{opacity:.5;cursor:default}
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
 .actions select{width:auto;min-width:120px}
@@ -329,11 +378,11 @@ button:disabled{opacity:.5;cursor:default}
 <div class="split">
 <aside class="card"><h2>供应商</h2><div id="providerList" class="items"></div><button id="newProvider" class="wide">+ 新建供应商</button></aside>
 <div class="card">
-<div class="detailHead"><div><h2 id="providerTitle">未选择供应商</h2><p id="providerSource" class="hint"></p></div><button id="editProviderButton" hidden>编辑供应商</button></div>
+<div class="detailHead"><div><h2 id="providerTitle">未选择供应商</h2><p id="providerSource" class="hint"></p></div><div class="actions"><button id="editProviderButton" hidden>编辑供应商</button><button id="deleteProvider" class="danger" hidden>删除供应商</button></div></div>
 <form id="providerForm" class="form" hidden><div class="grid"><div class="field"><label for="customProviderId">供应商 ID</label><input id="customProviderId" placeholder="my-provider"></div><div class="field"><label for="customProviderName">名称</label><input id="customProviderName" placeholder="My Provider"></div><div class="field"><label for="baseURL">API Base URL</label><input id="baseURL" placeholder="https://api.example.com/v1"></div><div class="field"><label for="customApiKey">API Key</label><input id="customApiKey" type="password" autocomplete="off"></div></div><div class="actions"><button id="saveProvider" type="button" class="primary">保存供应商</button><button id="authorize" type="button">OAuth 登录</button><button id="cancelProvider" type="button" class="link">取消</button></div></form>
 <div class="modelsHead"><h3>模型<span id="modelCount" class="tag"></span></h3><button id="newModel">+ 添加模型</button></div>
 <div id="editModels" class="items"></div>
-<form id="modelForm" class="form" hidden><div class="grid"><div class="field"><label for="customModelId">模型 ID</label><input id="customModelId" placeholder="model-name"></div><div class="field"><label for="customModelName">显示名称</label><input id="customModelName" placeholder="My Model"></div><div class="field"><label for="contextLength">上下文长度</label><input id="contextLength" type="number" min="1" placeholder="128000"></div><div class="field"><label for="outputLength">最大输出 tokens</label><input id="outputLength" type="number" min="1" placeholder="8192"></div><div class="field"><label for="customVariants">变体（逗号分隔）</label><input id="customVariants" placeholder="low, middle, high"></div></div><div class="actions"><button id="saveModelDef" type="button" class="primary">保存模型</button><button id="useModelDef" type="button">设为默认模型</button><button id="cancelModel" type="button" class="link">取消</button></div></form>
+<form id="modelForm" class="form" hidden><div class="grid"><div class="field"><label for="customModelId">模型 ID</label><input id="customModelId" placeholder="model-name"></div><div class="field"><label for="customModelName">显示名称</label><input id="customModelName" placeholder="My Model"></div><div class="field"><label for="contextLength">上下文长度</label><input id="contextLength" type="number" min="1" placeholder="128000"></div><div class="field"><label for="outputLength">最大输出 tokens</label><input id="outputLength" type="number" min="1" placeholder="8192"></div><div class="field"><label for="customVariants">变体（逗号分隔）</label><input id="customVariants" placeholder="low, middle, high"></div></div><div class="actions"><button id="saveModelDef" type="button" class="primary">保存模型</button><button id="useModelDef" type="button">设为默认模型</button><button id="deleteModel" type="button" class="danger" hidden>删除模型</button><button id="cancelModel" type="button" class="link">取消</button></div></form>
 </div>
 </div>
 </section>
@@ -346,7 +395,7 @@ button:disabled{opacity:.5;cursor:default}
 <div class="card"><h2>让智能体协助安装</h2><p class="hint">由 agent 调用工具完成插件安装与配置。</p><div class="grid"><div class="field"><label for="pluginAgent">Agent</label><select id="pluginAgent"></select></div><div class="field"><label for="pluginAgentModel">模型</label><select id="pluginAgentModel"></select></div><div class="field"><label for="pluginAgentVariant">变体</label><select id="pluginAgentVariant"></select></div></div><div class="actions"><button id="assistPlugin">让智能体安装</button></div><pre id="agentResult" class="result" hidden></pre></div>
 </section>
 <section id="pane-json" class="pane" role="tabpanel" hidden>
-<div class="card"><div class="detailHead"><div><h2>配置 JSON</h2><p class="hint">只读快照。外部修改配置后点刷新。</p></div><div class="actions"><select id="jsonScope"><option value="workspace">当前工作区</option><option value="global">全局</option></select><button id="refreshJson">刷新</button><button id="copyJson">复制</button></div></div><pre id="config" class="json" aria-label="OpenCode JSON configuration"></pre></div>
+<div class="card"><div class="detailHead"><div><h2>配置 JSON</h2><p class="hint">只读快照。外部修改配置后点刷新。</p></div><div class="actions"><select id="jsonScope" aria-label="配置范围"><option value="global">全局</option><option value="workspace">当前工作区</option></select><button id="refreshJson">刷新</button><button id="copyJson">复制</button></div></div><pre id="config" class="json" aria-label="OpenCode JSON configuration"></pre></div>
 </section>
 </main>
 <div id="status" role="status"></div>
@@ -365,7 +414,9 @@ function showTab(name) {
 function showForm(id) { el(id).hidden = false }
 function hideForm(id) { el(id).hidden = true }
 function setStatus(text) { el('status').textContent = text }
-function configFor(scope) { return scope === 'global' ? data.globalConfig : data.workspaceConfig }
+function configFor(scope) { return (scope === 'workspace' ? data?.workspaceConfig : data?.globalConfig) ?? {} }
+function scopedProviders() { return configFor(el('providerScope').value).provider ?? {} }
+function hasDefinition(map, id) { return Object.hasOwn(map ?? {}, id) }
 function modelsOf(pid) { const found = data.providers.find(p => p.id === pid); return Object.values((found && found.models) || {}) }
 function variantsOf(pid, mid) { const found = modelsOf(pid).find(m => m.id === mid); return Object.keys((found && found.variants) || {}) }
 function parseRef(value) { const at = String(value).indexOf('/'); return at > 0 ? { providerID: String(value).slice(0, at), modelID: String(value).slice(at + 1) } : undefined }
@@ -413,8 +464,8 @@ function renderCurrentModel() {
   }
   root.innerHTML = ''
   root.append(
-    row('工作区配置', data.workspaceConfig.model || '未设置', selected && selected.source === 'workspace' ? 'layerActive' : ''),
     row('全局配置', data.globalConfig.model || '未设置', selected && selected.source === 'global' ? 'layerActive' : ''),
+    row('工作区配置', data.workspaceConfig.model || '未设置', selected && selected.source === 'workspace' ? 'layerActive' : ''),
     row('供应商默认', selected && selected.source === 'opencode-default' ? selected.providerID + '/' + selected.modelID : '无', selected && selected.source === 'opencode-default' ? 'layerActive' : ''),
     row('生效模型', selected ? selected.providerID + '/' + selected.modelID + (data.selectedVariant ? ' · 变体 ' + data.selectedVariant : '') : '尚未配置模型', 'layerEffective'),
   )
@@ -474,6 +525,7 @@ function renderProviderDetail() {
   el('providerSource').textContent = provider ? 'ID: ' + provider.id + ' · 来源: ' + (provider.source || 'config') : '从左侧选择一个供应商，或新建一个。'
   el('modelCount').textContent = provider ? String(Object.keys(provider.models || {}).length) : ''
   el('editProviderButton').hidden = !provider
+  el('deleteProvider').hidden = !provider || !hasDefinition(scopedProviders(), selectedProvider)
   el('newModel').disabled = !provider
   renderEditModels()
 }
@@ -481,7 +533,8 @@ function renderProviderDetail() {
 function renderEditModels() {
   const root = el('editModels')
   root.innerHTML = ''
-  const models = selectedProvider === '__new__' ? [] : modelsOf(selectedProvider)
+  const provider = data.providers.find(p => p.id === selectedProvider)
+  const models = Object.entries(provider?.models ?? {})
   if (!models.length) {
     const empty = document.createElement('p')
     empty.className = 'empty'
@@ -489,7 +542,7 @@ function renderEditModels() {
     root.append(empty)
     return
   }
-  for (const m of models) {
+  for (const [key, m] of models) {
     const row = document.createElement('button')
     row.type = 'button'
     row.className = 'item'
@@ -498,9 +551,9 @@ function renderEditModels() {
     title.textContent = m.name || m.id
     const meta = document.createElement('span')
     meta.className = 'itemMeta'
-    meta.textContent = m.id + (m.limit && m.limit.context ? ' · 上下文 ' + m.limit.context : '')
+    meta.textContent = key + (m.id !== key ? ' · ' + m.id : '') + (m.limit?.context ? ' · 上下文 ' + m.limit.context : '')
     row.append(title, meta)
-    row.onclick = () => { fillModelForm(m); showForm('modelForm') }
+    row.onclick = () => { hideForm('providerForm'); fillModelForm(key, m); showForm('modelForm') }
     root.append(row)
   }
 }
@@ -517,24 +570,27 @@ function renderProviderPane() {
 function fillProviderForm() {
   const isNew = selectedProvider === '__new__'
   const found = data.providers.find(p => p.id === selectedProvider) || {}
-  const meta = (data.providerMeta || {})[selectedProvider] || {}
+  const meta = data.providerMeta[el('providerScope').value]?.[selectedProvider] || {}
   el('customProviderId').value = isNew ? '' : selectedProvider
   el('customProviderId').disabled = !isNew
-  el('customProviderName').value = isNew ? '' : (found.name || meta.name || '')
+  el('customProviderName').value = isNew ? '' : (meta.name || found.name || '')
   el('baseURL').value = isNew ? '' : (meta.baseURL || '')
   el('customApiKey').value = ''
   el('customApiKey').placeholder = meta.hasApiKey ? '留空则保留已保存的 key' : 'API Key'
 }
 
-function fillModelForm(m) {
-  el('customModelId').value = m.id || ''
+function fillModelForm(key, m) {
+  const configured = scopedProviders()[selectedProvider]?.models?.[key]
+  el('customModelId').value = key
   el('customModelId').disabled = true
-  el('customModelName').value = m.name || ''
-  el('contextLength').value = (m.limit && m.limit.context) || ''
-  el('outputLength').value = (m.limit && m.limit.output) || ''
-  el('customVariants').value = Object.keys(m.variants || {}).join(', ')
+  el('customModelName').value = configured?.name ?? m.name ?? ''
+  el('contextLength').value = configured?.limit?.context ?? m.limit?.context ?? ''
+  el('outputLength').value = configured?.limit?.output ?? m.limit?.output ?? ''
+  el('customVariants').value = Object.keys(configured?.variants ?? m.variants ?? {}).join(', ')
+  el('deleteModel').hidden = !hasDefinition(scopedProviders()[selectedProvider]?.models, key)
 }
 function clearModelForm() {
+  hideForm('deleteModel')
   el('customModelId').disabled = false
   for (const id of ['customModelId', 'customModelName', 'contextLength', 'outputLength', 'customVariants']) el(id).value = ''
 }
@@ -608,7 +664,13 @@ for (const id of PANES) el('tab-' + id).onclick = () => showTab(id)
 el('modelScope').addEventListener('change', renderModelSelects)
 el('provider').addEventListener('change', () => { fill(el('model'), modelOptions(el('provider').value), true); updateVariants() })
 el('model').addEventListener('change', updateVariants)
-el('providerScope').addEventListener('change', renderProviderPane)
+el('providerScope').addEventListener('change', () => {
+  if (!data) return
+  hideForm('providerForm')
+  hideForm('modelForm')
+  if (selectedProvider === '__new__') selectedProvider = ''
+  renderProviderPane()
+})
 el('agentDefaultScope').addEventListener('change', () => { el('defaultAgent').value = String((configFor(el('agentDefaultScope').value) || {}).default_agent || '') })
 el('setupAgent').addEventListener('change', () => fillAgentSelects('setupAgent', 'agentModel', 'agentVariant'))
 el('agentModel').addEventListener('change', () => fillAgentSelects('setupAgent', 'agentModel', 'agentVariant'))
@@ -620,8 +682,11 @@ el('reload').onclick = () => vscode.postMessage({ type: 'ready' })
 el('refreshJson').onclick = () => vscode.postMessage({ type: 'ready' })
 el('saveModel').onclick = () => saveGraphical('model', { providerID: el('provider').value, modelID: el('model').value, variant: el('modelVariant').value || undefined }, el('modelScope').value)
 el('saveSmallModel').onclick = () => saveGraphical('general', { smallModel: el('smallModel').value }, el('modelScope').value)
-el('newProvider').onclick = () => { selectedProvider = '__new__'; fillProviderForm(); showForm('providerForm'); hideForm('modelForm'); el('providerTitle').textContent = '新建供应商'; el('providerSource').textContent = '填写 ID、名称和 API Base URL 后保存。'; el('editProviderButton').hidden = true; renderEditModels() }
-el('editProviderButton').onclick = () => { fillProviderForm(); showForm('providerForm') }
+el('newProvider').onclick = () => { selectedProvider = '__new__'; renderProviderPane(); fillProviderForm(); showForm('providerForm'); hideForm('modelForm'); el('providerTitle').textContent = '新建供应商'; el('providerSource').textContent = '填写 ID、名称和 API Base URL 后保存。' }
+el('editProviderButton').onclick = () => { hideForm('modelForm'); fillProviderForm(); showForm('providerForm') }
+el('deleteProvider').onclick = () => {
+  if (hasDefinition(scopedProviders(), selectedProvider)) vscode.postMessage({ type: 'deleteProvider', scope: el('providerScope').value, providerID: selectedProvider })
+}
 el('cancelProvider').onclick = () => hideForm('providerForm')
 el('saveProvider').onclick = () => {
   const isNew = selectedProvider === '__new__'
@@ -631,8 +696,14 @@ el('saveProvider').onclick = () => {
   saveGraphical('provider', { providerID: id, providerName: el('customProviderName').value.trim(), baseURL: el('baseURL').value.trim(), apiKey: el('customApiKey').value || undefined }, el('providerScope').value)
 }
 el('authorize').onclick = () => { if (selectedProvider && selectedProvider !== '__new__') vscode.postMessage({ type: 'authorize', providerID: selectedProvider }); else setStatus('请先选择一个已有供应商。') }
-el('newModel').onclick = () => { clearModelForm(); showForm('modelForm') }
+el('newModel').onclick = () => { hideForm('providerForm'); clearModelForm(); showForm('modelForm') }
 el('cancelModel').onclick = () => hideForm('modelForm')
+el('deleteModel').onclick = () => {
+  const modelID = el('customModelId').value
+  if (el('customModelId').disabled && hasDefinition(scopedProviders()[selectedProvider]?.models, modelID)) {
+    vscode.postMessage({ type: 'deleteModel', scope: el('providerScope').value, providerID: selectedProvider, modelID })
+  }
+}
 el('saveModelDef').onclick = () => {
   if (!selectedProvider || selectedProvider === '__new__') { setStatus('请先选择一个已有供应商。'); return }
   saveGraphical('modelDef', { providerID: selectedProvider, modelID: el('customModelId').value.trim(), modelName: el('customModelName').value.trim(), contextLength: Number(el('contextLength').value) || undefined, outputLength: Number(el('outputLength').value) || undefined, variants: parseVariants(el('customVariants').value) }, el('providerScope').value)
@@ -650,13 +721,14 @@ el('showOutput').onclick = () => vscode.postMessage({ type: 'showOutput' })
 el('assistPlugin').onclick = () => {
   if (!el('pluginAgent').value) { setStatus('请先选择一个 agent。'); return }
   setStatus('智能体正在处理…')
-  vscode.postMessage(Object.assign({ type: 'assistPlugin', agentName: el('pluginAgent').value, plugins: plugins, agentVariant: el('pluginAgentVariant').value || undefined }, refParts(el('pluginAgentModel').value)))
+  vscode.postMessage(Object.assign({ type: 'assistPlugin', scope: el('pluginScope').value, agentName: el('pluginAgent').value, plugins: plugins, agentVariant: el('pluginAgentVariant').value || undefined }, refParts(el('pluginAgentModel').value)))
 }
 el('copyJson').onclick = () => vscode.postMessage({ type: 'copyJson', scope: el('jsonScope').value })
 window.addEventListener('message', event => {
   const message = event.data
   if (message.type === 'state') { data = message.payload; renderAll() }
   else if (message.type === 'saved') setStatus('已保存，并从 OpenCode 重新载入配置。')
+  else if (message.type === 'deleted') { hideForm('providerForm'); hideForm('modelForm'); setStatus(message.message) }
   else if (message.type === 'copied') setStatus('JSON 已复制到剪贴板。')
   else if (message.type === 'apiKeySaved') setStatus('API Key 已由 OpenCode 安全保存。')
   else if (message.type === 'error') setStatus(message.message)
@@ -668,10 +740,6 @@ window.addEventListener('message', event => {
 showTab('model')
 vscode.postMessage({ type: 'ready' })
 </script></body></html>`
-}
-
-function asConfig(value: unknown) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
 
 function parsePluginValue(value: string) {
@@ -686,8 +754,8 @@ function parsePluginValue(value: string) {
   }
 }
 
-function providerMeta(globalConfig: Record<string, unknown>, workspaceConfig: Record<string, unknown>) {
-  const meta: Record<string, ProviderMetaEntry> = {}
+function providerMeta(...configs: Record<string, unknown>[]) {
+  const meta: Record<string, ProviderMetaEntry> = Object.create(null)
   const apply = (config: Record<string, unknown>) => {
     const providers = config.provider
     if (!providers || typeof providers !== "object" || Array.isArray(providers)) return
@@ -703,8 +771,7 @@ function providerMeta(globalConfig: Record<string, unknown>, workspaceConfig: Re
       }
     }
   }
-  apply(globalConfig)
-  apply(workspaceConfig)
+  for (const config of configs) apply(config)
   return meta
 }
 

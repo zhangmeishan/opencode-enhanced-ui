@@ -10,11 +10,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/LanTingxin/opencode-enhanced-ui.git"
+    "url": "https://github.com/zhangmeishan/opencode-enhanced-ui.git"
   },
-  "homepage": "https://github.com/LanTingxin/opencode-enhanced-ui#readme",
+  "homepage": "https://github.com/zhangmeishan/opencode-enhanced-ui#readme",
   "bugs": {
-    "url": "https://github.com/LanTingxin/opencode-enhanced-ui/issues"
+    "url": "https://github.com/zhangmeishan/opencode-enhanced-ui/issues"
   },
   "engines": {
     "vscode": "^1.94.0"
@@ -73,7 +73,7 @@
     "compile": "bun run check-types && bun run lint && node esbuild.js",
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
-    "package": "bun run check-types && bun run lint && node esbuild.js --production",
+    "package": "bun run check-types && bun run lint && node esbuild.js --production && node test/extension-activation.cjs",
     "check-types": "tsc --noEmit",
     "lint": "eslint src",
     "test": "bun test ./src/panel ./src/test",
@@ -87,6 +87,7 @@
     "@opencode-ai/sdk": "1.4.3",
     "diff": "^8.0.3",
     "highlight.js": "^11.11.1",
+    "jsonc-parser": "^3.3.1",
     "markdown-it": "^14.1.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

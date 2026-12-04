@@ -1,8 +1,36 @@
-# Changelog
+# 更新记录
 
-All notable changes to this project will be documented in this file.
+本文件记录项目主要版本变更。当前使用方式请以 [README.md](README.md) 为准。
+
+## 尚未发布
+
+- OpenCode 设置中心默认选择「全局」，包括配置 JSON 和插件安装。
+- 增加按范围删除供应商和模型，并清理同一范围内的默认模型、小模型和智能体模型引用。编辑保留未涉及的 JSONC 注释，其他范围的定义不受影响。
+- 修复生产 VSIX 缺少 JSONC 解析器内部模块导致扩展无法激活的问题。
+- 生产构建增加命令注册检查，扩展设置命令使用当前扩展实际 ID。
+- 用户文档和开发规范改为中文，并明确 OpenCode v1.18.32 验证版本。
+
+## 0.2.8
+
+- 增加五标签 OpenCode 设置中心：模型、供应商、智能体、插件和只读配置 JSON。
+- 增加打开扩展自身 VS Code 设置的命令。
+
+## 0.2.7
+
+- 增加带确认的会话永久删除，并自动关闭已删除会话的编辑器标签页。
+- 增加按选区复制会话文本，以及输入框草稿撤销、重做和快捷键处理。
+
+## 0.2.6
+
+- 改进会话状态和输入框行为，包括 Agent 切换和输入法处理。
+- 更新 OpenCode Activity Bar 图标，使其跟随 VS Code 主题前景色。
+
+## 0.2.2
+
+- 增加会话搜索和标签、Subagents 和 Context 视图，以及多种面板主题和配色。
+- 将 Classic 设为默认面板主题，并支持自定义 OpenCode 可执行文件路径。
 
 ## 0.0.1
 
-- Initial marketplace-ready packaging metadata and documentation
-- Session sidebar, panel UI, runtime management, and Remote SSH support
+- 初始 Marketplace 打包信息和文档。
+- 会话侧栏、面板 UI、运行时管理和 Remote SSH 支持。

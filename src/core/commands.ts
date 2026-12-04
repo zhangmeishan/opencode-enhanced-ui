@@ -76,7 +76,7 @@ export function commands(
       await openOpenCodeSettings(mgr)
     }),
     vscode.commands.registerCommand("opencode-ui.openExtensionSettings", async () => {
-      await vscode.commands.executeCommand("workbench.action.openSettings", openSettingsQuery())
+      await vscode.commands.executeCommand("workbench.action.openSettings", openSettingsQuery(ctx.extension.id))
     }),
     vscode.commands.registerCommand("opencode-ui.openProviderDocs", async () => {
       await vscode.env.openExternal(vscode.Uri.parse("https://opencode.ai/docs"))

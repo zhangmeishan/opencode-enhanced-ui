@@ -38,6 +38,8 @@ async function main() {
       platform: "node",
       outfile: "dist/extension.js",
       external: ["vscode"],
+      // The UMD entry hides its internal require calls from esbuild.
+      alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
       logLevel: "silent",
       plugins: [plugin],
     }),

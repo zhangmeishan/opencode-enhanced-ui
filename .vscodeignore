@@ -9,6 +9,9 @@ opencode
 opencode/**
 .github/**
 docs/**
+!docs/screenshots/v0.2.8-session.png
+!docs/screenshots/v0.2.8-settings.png
+!docs/screenshots/v0.2.8-providers.png
 test/**
 .gitignore
 tsconfig.json
