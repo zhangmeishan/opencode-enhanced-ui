@@ -7,6 +7,7 @@ import type { SessionEvent } from "../../core/sdk"
 import { WorkspaceManager } from "../../core/workspace"
 import { providerAuthAction, rejectQuestion, replyPermission, replyQuestion, runComposerAction, runMcpAction, runShellCommand, runSlashCommand, submit, type PanelActionState } from "./actions"
 import { openFile, resolveFileRefs, searchFiles } from "./files"
+import { handleSessionLink } from "./session-links"
 import { needsRefresh, reduce } from "./reducer"
 import { buildSessionSnapshot, DEFAULT_SESSION_MESSAGE_LIMIT, patch } from "./snapshot"
 import { boot, panelIconPath, panelTitle } from "./utils"
@@ -130,6 +131,11 @@ export class SessionPanelController implements vscode.Disposable {
 
         if (message?.type === "openFile") {
           void openFile(this.ref, message.filePath, message.line)
+          return
+        }
+
+        if (message?.type === "openSessionLink") {
+          void handleSessionLink(this.ref, message.href)
           return
         }
 

@@ -90,7 +90,7 @@ export function parseAnchorFileReference(href: string, label = "") {
 export function syncMarkdownFileRefs(root: HTMLElement, fileRefStatus: Map<string, boolean>, onResolveFileRefs: (refs: Array<{ key: string; filePath: string }>) => void) {
   const refs = new Map<string, string>()
   for (const link of Array.from(root.querySelectorAll("a"))) {
-    const fileRef = parseAnchorFileReference(link.getAttribute("href") || "", link.textContent || "")
+    const fileRef = parseAnchorFileReference(link.getAttribute("href") || "", link.dataset.autoFile ? link.textContent || "" : "")
     if (!fileRef) {
       link.removeAttribute("data-file-ref")
       continue

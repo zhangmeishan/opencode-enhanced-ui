@@ -250,6 +250,36 @@ test("installs plugins into the global configuration by default", async (t) => {
   assert.deepEqual(saved.config.plugin, ["global-plugin"])
 })
 
+test("retains existing plugin options, including secrets, when adding a new plugin", async (t) => {
+  const { elements, global, updates, dispatch, settle } = await setup(t)
+  const configured = ["fixture-addon", { enabled: true, token: "fixture-value" }]
+  await writeFile(global, JSON.stringify({ ...globalConfig(), plugin: [configured] }))
+  await dispatch({ type: "ready" })
+  element(elements, "pluginInput").value = "new-addon"
+  element(elements, "addPlugin").onclick?.()
+  element(elements, "installPlugins").onclick?.()
+  await settle()
+  assert.deepEqual(updates.at(-1)?.config.plugin, [configured, "new-addon"])
+})
+
+test("does not reset the chosen model when updating the per-agent variant options", async (t) => {
+  const { elements } = await setup(t)
+  const model = element(elements, "agentModel")
+  model.value = "global/other"
+  model.events.get("change")?.()
+  assert.equal(model.value, "global/other")
+  assert.ok(element(elements, "agentVariant").options.some(option => option.value === "low"))
+})
+
+test("clears the global small model without leaving the old value in the configuration file", async (t) => {
+  const { elements, global, settle } = await setup(t)
+  element(elements, "smallModel").value = ""
+  element(elements, "saveSmallModel").onclick?.()
+  await settle()
+  assert.doesNotMatch(await readFile(global, "utf8"), /small_model/)
+  assert.match(await readFile(global, "utf8"), /global comment/)
+})
+
 test("workspace JSON and plugin saves exclude inherited global settings", async (t) => {
   const { elements, workspace, global, updates, settle } = await setup(t)
   const globalBefore = await readFile(global, "utf8")

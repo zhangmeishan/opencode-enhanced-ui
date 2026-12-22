@@ -1,6 +1,6 @@
 import { formatComposerFileContent } from "../lib/composer-file-selection"
-import type { ComposerPromptPart } from "../../../bridge/types"
-import { composerMentions, composerText, ensureTextPart } from "./composer-editor"
+import type { ComposerPromptPart, ExplorerFilePart } from "../../../bridge/types"
+import { composerMentions, composerText, ensureTextPart, replaceRangeWithMention, replaceRangeWithText } from "./composer-editor"
 import type { ComposerEditorPart } from "./state"
 
 export function promptPartsToComposerParts(parts: ComposerPromptPart[]): ComposerEditorPart[] {
@@ -83,6 +83,28 @@ export function mergeRestoredComposerParts(current: ComposerEditorPart[], restor
   return ensureTextPart(next)
 }
 
+export function insertExplorerFileParts(current: ComposerEditorPart[], files: ExplorerFilePart[], offset: number) {
+  let parts = ensureTextPart(current)
+  let cursor = Math.min(Math.max(0, offset), composerText(parts).length)
+  const mentions = composerMentions(parts)
+  cursor = mentions.find(part => part.start < cursor && cursor < part.end)?.end ?? cursor
+  const seen = new Set(mentions.map(mentionKey))
+
+  for (const file of files) {
+    const mention = { type: "file" as const, path: file.path, kind: file.kind ?? "file", selection: file.selection,
+      content: file.source.value || formatComposerFileContent(file.path, file.selection) }
+    const key = editorPartKey(mention)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (cursor > 0 && !/\s/.test(composerText(parts).charAt(cursor - 1))) {
+      ({ parts, cursor } = replaceRangeWithText(parts, cursor, cursor, " "))
+    }
+    ({ parts, cursor } = replaceRangeWithMention(parts, cursor, cursor, mention))
+  }
+
+  return { parts, cursor }
+}
+
 function hasStructuredParts(parts: ComposerPromptPart[]) {
   return parts.some((part) => part.type !== "text" && part.type !== "image")
 }
@@ -114,7 +136,8 @@ function mentionKey(part: ReturnType<typeof composerMentions>[number]) {
   return `file:${part.path}:${part.kind ?? "file"}:${part.selection?.startLine ?? ""}:${part.selection?.endLine ?? ""}`
 }
 
-function editorPartKey(part: Exclude<ComposerEditorPart, { type: "text" }>) {
+function editorPartKey(part: Omit<Extract<ComposerEditorPart, { type: "file" }>, "start" | "end">
+  | Exclude<ComposerEditorPart, { type: "text" | "file" }>) {
   if (part.type === "agent") {
     return `agent:${part.name}`
   }

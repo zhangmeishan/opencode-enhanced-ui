@@ -37,6 +37,14 @@ Help turn ideas into fully formed designs and specs through natural collaborativ
   location: "/Users/lantingxin/.codex/superpowers/skills/brainstorming/SKILL.md",
 }
 
+test("shows a failed server's diagnostic instead of waiting for its absent SDK", async () => {
+  const ref = { workspaceId: "workspace", dir: "/workspace", sessionId: "root" }
+  const mgr = { get: () => ({ state: "error", name: "Workspace", err: "fixture launcher failed" }) }
+  const { snapshot } = await buildSessionSnapshot({ ref, mgr: mgr as unknown as Parameters<typeof buildSessionSnapshot>[0]["mgr"], log() {}, isSubmitting: () => false })
+  assert.equal(snapshot.status, "error")
+  assert.equal(snapshot.message, "fixture launcher failed")
+})
+
 function sessionMessage(sessionID: string, id: string): SessionMessage {
   return {
     info: {

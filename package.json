@@ -17,7 +17,7 @@
     "url": "https://github.com/zhangmeishan/opencode-enhanced-ui/issues"
   },
   "engines": {
-    "vscode": "^1.94.0"
+    "vscode": "^1.104.0"
   },
   "categories": [
     "Other"
@@ -31,6 +31,8 @@
     "remote-ssh"
   ],
   "activationEvents": [
+    "onView:opencode-ui.filePreview",
+    "onCommand:opencode-ui.previewFile",
     "onStartupFinished",
     "onView:opencode-ui.sessions",
     "onView:opencode-ui.sessionView",
@@ -89,6 +91,7 @@
     "highlight.js": "^11.11.1",
     "jsonc-parser": "^3.3.1",
     "markdown-it": "^14.1.0",
+    "pdfjs-dist": "5.4.624",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
@@ -134,6 +137,7 @@
         }
       ],
       "secondarySidebar": [
+        { "id": "opencode-ui-preview", "title": "FilePreview", "icon": "$(preview)" },
         {
           "id": "opencode-ui-secondary",
           "title": "OpenCode",
@@ -142,6 +146,7 @@
       ]
     },
     "views": {
+      "opencode-ui-preview": [{ "id": "opencode-ui.filePreview", "name": "FilePreview", "type": "webview" }],
       "opencode-ui": [
         {
           "id": "opencode-ui.sessions",
@@ -172,6 +177,7 @@
       ]
     },
     "commands": [
+      { "command": "opencode-ui.previewFile", "title": "Open in FilePreview", "icon": "$(open-preview)" },
       {
         "command": "opencode-ui.refresh",
         "title": "OpenCode: Refresh",
@@ -405,6 +411,8 @@
       }
     },
     "keybindings": [
+      { "command": "filesExplorer.copy", "key": "ctrl+c", "mac": "cmd+c", "when": "explorerViewletVisible && filesExplorerFocus && listFocus && !inputFocus && !webviewFocus" },
+      { "command": "filesExplorer.paste", "key": "ctrl+v", "mac": "cmd+v", "when": "explorerViewletVisible && filesExplorerFocus && listFocus && !inputFocus && !webviewFocus && !explorerResourceReadonly && fileCopied" },
       {
         "command": "opencode-ui.copySelectedText",
         "key": "ctrl+c",
@@ -432,6 +440,7 @@
         }
       ],
       "explorer/context": [
+        { "command": "opencode-ui.previewFile", "when": "!explorerResourceIsFolder", "group": "navigation@20" },
         {
           "command": "opencode-ui.askExplorerFiles",
           "when": "!explorerResourceIsFolder",

@@ -233,6 +233,7 @@ export class SessionStore implements vscode.Disposable {
     rt.sessionsState = "loading"
     rt.sessionsErr = undefined
     const refreshRev = this.bumpRefreshRev(rt.workspaceId)
+    const current = () => this.mgr.get(rt.workspaceId) === rt && this.isLatestRefresh(rt.workspaceId, refreshRev)
     this.mgr.invalidate()
 
     try {
@@ -248,11 +249,12 @@ export class SessionStore implements vscode.Disposable {
         }).catch(() => ({ data: undefined })),
       ])
 
-      if (!this.isLatestRefresh(rt.workspaceId, refreshRev)) {
+      if (!current()) {
         return this.list(rt.workspaceId)
       }
 
-      const list: SessionInfo[] = listRes.data ?? []
+      if (!Array.isArray(listRes.data)) throw new Error("session list returned no data")
+      const list = listRes.data
       const roots = list.filter(shouldTrackSession)
       this.applySessions(rt.workspaceId, roots, infoRev)
       this.applyStatuses(rt.workspaceId, roots.map((item) => item.id), statusRes.data, rev)
@@ -262,7 +264,7 @@ export class SessionStore implements vscode.Disposable {
       this.log(rt.name, `loaded ${roots.length} sessions`)
       return roots
     } catch (err) {
-      if (!this.isLatestRefresh(rt.workspaceId, refreshRev)) {
+      if (!current()) {
         return this.list(rt.workspaceId)
       }
 
@@ -274,7 +276,7 @@ export class SessionStore implements vscode.Disposable {
       }
       return []
     } finally {
-      if (this.isLatestRefresh(rt.workspaceId, refreshRev)) {
+      if (current()) {
         this.mgr.invalidate()
       }
     }

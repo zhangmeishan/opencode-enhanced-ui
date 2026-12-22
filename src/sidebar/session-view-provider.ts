@@ -1,24 +1,33 @@
 import * as vscode from "vscode"
 import { postToWebview } from "../bridge/host"
-import type { HostMessage, SessionPanelRef, SessionSnapshot, WebviewMessage } from "../bridge/types"
+import type { ExplorerFilePart, HostMessage, SessionDraft, SessionPanelRef, SessionSnapshot, WebviewMessage } from "../bridge/types"
 import { affectsDisplaySettings, updatePanelColorScheme, updatePanelTheme } from "../core/settings"
 import { EventHub } from "../core/events"
 import type { SessionEvent } from "../core/sdk"
 import { WorkspaceManager } from "../core/workspace"
-import { FocusedSessionStore } from "./focused"
 import { sessionPanelHtml } from "../panel/html"
 import { buildSessionSnapshot, DEFAULT_SESSION_MESSAGE_LIMIT, patch } from "../panel/provider/snapshot"
 import { needsRefresh, reduce } from "../panel/provider/reducer"
 import { providerAuthAction, rejectQuestion, replyPermission, replyQuestion, runComposerAction, runMcpAction, runShellCommand, runSlashCommand, submit, type PanelActionState } from "../panel/provider/actions"
 import { openFile, resolveFileRefs, searchFiles } from "../panel/provider/files"
-import { boot } from "../panel/provider/utils"
+import { handleSessionLink } from "../panel/provider/session-links"
+import { panelKey } from "../panel/provider/utils"
+import { SidebarTabs } from "./sidebar-tabs"
+
+export const SESSION_VIEW_ID = "opencode-ui.sessionView"
+type SessionTab = { id: string; ref: SessionPanelRef; title: string; renderedCount?: number; messageLimit?: number; explorerFiles?: ExplorerFilePart[]; postingFiles?: boolean; draft?: SessionDraft }
 
 export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly bag: vscode.Disposable[] = []
+  private readonly tabs = new SidebarTabs<SessionTab>()
+  private readonly activeChange = new vscode.EventEmitter<SessionPanelRef | undefined>()
+  readonly onDidChangeActiveSession = this.activeChange.event
+  private generation = 0
   private view: vscode.WebviewView | undefined
   private ready = false
   private incrementalReady = false
   private pending: Promise<void> | undefined
+  private queuedRefresh?: string
   private current: SessionSnapshot | undefined
   private currentRef: SessionPanelRef | undefined
   private refreshSeq = 0
@@ -28,7 +37,7 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
     permissions: false,
     questions: false,
   }
-  private readonly state: PanelActionState = {
+  private state: PanelActionState = {
     disposed: false,
     run: 0,
     pendingSubmitCount: 0,
@@ -38,26 +47,13 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
     private extensionUri: vscode.Uri,
     private mgr: WorkspaceManager,
     private events: EventHub,
-    private focused: FocusedSessionStore,
     private out: vscode.OutputChannel,
   ) {
     this.bag.push(
-      this.focused.onDidChange(() => {
-        const snap = this.focused.snapshot()
-        const ref = snap.ref
-        if (sameRef(ref, this.currentRef)) {
-          return
-        }
-        this.switchSession(ref)
-      }),
       this.events.onDidEvent((item) => {
         void this.handleEvent(item.workspaceId, item.event)
       }),
       this.mgr.onDidChange(() => {
-        if (!this.currentRef) {
-          void this.autoResolve()
-          return
-        }
         void this.push(true, "workspace:change")
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
@@ -75,85 +71,183 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
       enableScripts: true,
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist")],
     }
-    view.webview.html = sessionPanelHtml(view.webview, this.extensionUri, this.currentRef)
-
-    view.webview.onDidReceiveMessage((message: WebviewMessage) => {
+    const messages = view.webview.onDidReceiveMessage((message: WebviewMessage & { generation?: number }) => {
+      if (this.view !== view || message?.generation !== this.generation) return
       this.onMessage(message)
-    }, undefined, this.bag)
+    })
 
-    view.onDidChangeVisibility(() => {
+    const visibility = view.onDidChangeVisibility(() => {
       if (view.visible && this.ready && this.current) {
         void this.post(this.current, "visibility:restored")
       }
-    }, undefined, this.bag)
+      if (view.visible) void this.flushExplorerFiles()
+    })
 
-    if (!this.currentRef) {
-      void this.autoResolve()
+    view.onDidDispose(() => {
+      messages.dispose()
+      visibility.dispose()
+      if (this.view === view) {
+        this.view = undefined
+        this.ready = false
+        this.generation += 1
+      }
+    })
+    this.render()
+  }
+
+  async open(ref: SessionPanelRef, title?: string, files?: ExplorerFilePart[]) {
+    const id = panelKey(ref)
+    const existing = this.tabs.entries.find(tab => tab.id === id)
+    this.tabs.open({ id, ref, title: title || existing?.title || "Session" })
+    this.activateTab()
+    if (files?.length) {
+      await this.insertExplorerFiles(ref, files)
+      return
     }
+    await this.reveal()
+  }
+
+  async openInPlace(ref: SessionPanelRef, title?: string, expectedCurrent?: SessionPanelRef) {
+    const expectedId = expectedCurrent ? panelKey(expectedCurrent) : undefined
+    if (expectedId && this.tabs.active?.id !== expectedId) return
+    const id = panelKey(ref)
+    const existing = this.tabs.entries.find(tab => tab.id === id)
+    if (!this.tabs.replace({ id, ref, title: title || existing?.title || "Session" }, expectedId)) return
+    this.activateTab()
+    await this.reveal()
+  }
+
+  activeSession() {
+    return this.tabs.active?.ref
+  }
+
+  recentSession(workspaceId: string) {
+    const active = this.activeSession()
+    if (active?.workspaceId === workspaceId) return active
+    return this.tabs.entries.reverse().find(({ ref }) => ref.workspaceId === workspaceId)?.ref
+  }
+
+  async runImagePreviewCommand(action: "copy" | "save") {
+    if (this.view?.visible && this.ready) await postToWebview(this.view.webview, { type: "imagePreviewCommand", action })
+  }
+
+  async insertExplorerFiles(ref: SessionPanelRef, parts: ExplorerFilePart[]) {
+    const tab = this.tabs.active
+    if (!tab || !sameRef(ref, tab.ref) || !parts.length) return
+    tab.explorerFiles ??= []
+    tab.explorerFiles.push(...parts)
+    await this.reveal()
+    await this.flushExplorerFiles()
+  }
+
+  private async reveal() {
+    if (this.view?.visible) this.view.show(false)
+    else await vscode.commands.executeCommand(`${SESSION_VIEW_ID}.focus`)
+  }
+
+  private async flushExplorerFiles() {
+    const tab = this.tabs.active
+    const view = this.view
+    if (!tab?.explorerFiles?.length || tab.postingFiles || !view?.visible || !this.ready || this.current?.status !== "ready") return
+
+    const files = tab.explorerFiles.splice(0)
+    tab.postingFiles = true
+    let sent = false
+    try {
+      sent = await view.webview.postMessage({ type: "insertExplorerFiles", parts: files } satisfies HostMessage)
+    } finally {
+      if (!sent) tab.explorerFiles.unshift(...files)
+      tab.postingFiles = false
+    }
+    if (sent && this.tabs.active === tab && tab.explorerFiles.length) await this.flushExplorerFiles()
+  }
+
+  close(ref: SessionPanelRef) {
+    this.tabs.close(panelKey(ref))
+    this.activateTab()
+  }
+
+  closeRemovedWorkspaces(ids: ReadonlySet<string>) {
+    for (const tab of this.tabs.entries) {
+      if (!ids.has(tab.ref.workspaceId)) this.tabs.close(tab.id)
+    }
+    this.activateTab()
+  }
+
+  has(ref: SessionPanelRef) {
+    return this.tabs.entries.some(tab => tab.id === panelKey(ref))
   }
 
   dispose() {
     this.state.disposed = true
     this.state.run += 1
     vscode.Disposable.from(...this.bag).dispose()
+    this.activeChange.dispose()
   }
 
-  private switchSession(ref: SessionPanelRef | undefined) {
+  private activateTab() {
+    const ref = this.tabs.active?.ref
+    if (sameRef(ref, this.currentRef)) {
+      void this.publishTabs()
+      return
+    }
+    const previous = this.tabs.entries.find(entry => entry.id === panelKey(this.currentRef))
+    if (previous) previous.messageLimit = this.messageLimit
     this.currentRef = ref
     this.current = undefined
     this.ready = false
     this.incrementalReady = false
     this.refreshSeq += 1
+    this.pending = undefined
+    this.queuedRefresh = undefined
     this.deferredDirty = { sessionStatus: false, permissions: false, questions: false }
-    this.state.run += 1
-    this.state.pendingSubmitCount = 0
-    this.messageLimit = DEFAULT_SESSION_MESSAGE_LIMIT
+    this.state.disposed = true
+    this.state = { disposed: false, run: 0, pendingSubmitCount: 0 }
+    this.messageLimit = this.tabs.active?.messageLimit ?? DEFAULT_SESSION_MESSAGE_LIMIT
+    this.activeChange.fire(ref)
+    this.render()
+  }
 
+  private tabLabels() {
+    return this.tabs.entries.map(({ id, title }) => ({ id, title }))
+  }
+
+  private render() {
     if (this.view) {
-      this.view.webview.html = sessionPanelHtml(this.view.webview, this.extensionUri, ref)
+      const active = this.tabs.active
+      this.ready = false
+      this.refreshSeq += 1
+      this.pending = undefined
+      this.queuedRefresh = undefined
+      this.view.webview.html = sessionPanelHtml(this.view.webview, this.extensionUri, this.currentRef, {
+        generation: ++this.generation, tabs: this.tabLabels(), active: active?.id, scrollTop: active?.scrollTop, renderedCount: active?.renderedCount, draft: active?.draft,
+      })
     }
   }
 
-  private async autoResolve() {
-    if (this.currentRef || this.state.disposed) {
-      return
-    }
-
-    const rt = this.mgr.list().find((r) => r.state === "ready" && r.sdk)
-    if (!rt || !rt.sdk) {
-      return
-    }
-
-    try {
-      const res = await rt.sdk.session.list({ directory: rt.dir, roots: true })
-      if (this.currentRef || this.state.disposed) {
-        return
-      }
-
-      const sessions = (res.data ?? []).sort((a, b) => b.time.updated - a.time.updated)
-      let sessionId: string
-
-      if (sessions.length > 0) {
-        sessionId = sessions[0].id
-      } else {
-        const created = await rt.sdk.session.create({ directory: rt.dir })
-        if (this.currentRef || this.state.disposed || !created.data) {
-          return
-        }
-        sessionId = created.data.id
-      }
-
-      if (this.currentRef || this.state.disposed) {
-        return
-      }
-
-      this.switchSession({ workspaceId: rt.workspaceId, dir: rt.dir, sessionId })
-    } catch (err) {
-      this.log(`autoResolve failed: ${err instanceof Error ? err.message : String(err)}`)
-    }
+  private async publishTabs() {
+    if (this.ready && this.view) await postToWebview(this.view.webview, { type: "sidebarSessionTabs", tabs: this.tabLabels() })
   }
 
   private onMessage(message: WebviewMessage) {
+    if (message?.type === "sidebarSessionDraft") {
+      const tab = this.tabs.active
+      if (tab && Array.isArray(message.draft?.parts) && Array.isArray(message.draft?.images)) tab.draft = message.draft
+      return
+    }
+    if (message?.type === "sidebarSessionScroll" || message?.type === "sidebarSessionTab") {
+      const active = this.tabs.active
+      if (active && typeof message.scrollTop === "number") {
+        this.tabs.setScroll(active.id, message.scrollTop)
+        if (Number.isInteger(message.renderedCount) && message.renderedCount > 0) active.renderedCount = Math.min(message.renderedCount, this.messageLimit)
+      }
+      if (message.type === "sidebarSessionTab") {
+        if (message.action === "select") this.tabs.select(message.id)
+        if (message.action === "close") this.tabs.close(message.id)
+        this.activateTab()
+      }
+      return
+    }
     if (message?.type === "copyText") {
       void vscode.env.clipboard.writeText(message.text)
       return
@@ -161,6 +255,7 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
 
     if (message?.type === "ready") {
       this.ready = true
+      void this.publishTabs()
       void this.push(false, "webview:ready")
       return
     }
@@ -220,15 +315,21 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
     }
 
     if (message?.type === "sessionPickerAction") {
+      const generation = this.generation
       void (async () => {
         await vscode.commands.executeCommand("opencode-ui.sessionPickerAction", this.currentRef, message.sessionID, message.action)
-        await this.postSessionPicker()
+        if (generation === this.generation) await this.postSessionPicker()
       })()
       return
     }
 
     if (message?.type === "openFile") {
       void openFile(this.currentRef, message.filePath, message.line)
+      return
+    }
+
+    if (message?.type === "openSessionLink") {
+      void handleSessionLink(this.currentRef, message.href)
       return
     }
 
@@ -315,10 +416,17 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
       return
     }
 
-    if (!this.pending) {
-      this.pending = this.refresh(reason || (force ? "push:forced" : "push:initial")).finally(() => {
+    if (this.pending) {
+      if (force) this.queuedRefresh = reason || "push:forced"
+    } else {
+      const pending = this.refresh(reason || (force ? "push:forced" : "push:initial")).finally(() => {
+        if (this.pending !== pending) return
         this.pending = undefined
+        const queued = this.queuedRefresh
+        this.queuedRefresh = undefined
+        if (queued) void this.push(true, queued)
       })
+      this.pending = pending
     }
 
     await this.pending
@@ -350,7 +458,13 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
 
     const payload = this.seedDeferredFields(build.snapshot)
     this.current = payload
+    const tab = this.tabs.active
+    if (tab && payload.session?.title && tab.title !== payload.session.title) {
+      tab.title = payload.session.title
+      void this.publishTabs()
+    }
     await this.post(payload, `${reason}:snapshot`)
+    if (this.refreshSeq !== seq) return
     this.incrementalReady = true
 
     if (!build.deferred || payload.status !== "ready") {
@@ -391,9 +505,8 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
       return
     }
 
-    const webview = this.view.webview
-    await postToWebview(webview, { type: "bootstrap", payload: boot(payload) })
-    await postToWebview(webview, { type: "snapshot", payload, reason })
+    await postToWebview(this.view.webview, { type: "snapshot", payload, reason })
+    if (sameRef(this.currentRef, payload.sessionRef)) await this.flushExplorerFiles()
   }
 
   private async postDeferred(payload: Extract<HostMessage, { type: "deferredUpdate" }>["payload"], reason: string) {
@@ -421,6 +534,15 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
   }
 
   private async handleEvent(workspaceId: string, event: SessionEvent) {
+    if (event.type === "session.deleted" || event.type === "session.updated") {
+      const info = (event.properties as { info: { id: string; title: string; time?: { archived?: number } } }).info
+      const tab = this.tabs.entries.find(item => item.ref.workspaceId === workspaceId && item.ref.sessionId === info.id)
+      if (tab && (event.type === "session.deleted" || info.time?.archived)) this.close(tab.ref)
+      else if (tab && info.title && info.title !== tab.title) {
+        tab.title = info.title
+        void this.publishTabs()
+      }
+    }
     if (this.state.disposed || !this.ready || !this.currentRef) {
       return
     }
@@ -495,12 +617,13 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
     if (!this.currentRef || !this.view) {
       return
     }
+    const generation = this.generation
     const payload = await vscode.commands.executeCommand<Extract<HostMessage, { type: "sessionPicker" }>["payload"] | undefined>(
       "opencode-ui.getSessionPickerPayload",
       this.currentRef,
       this.current?.relatedSessionIds ?? [this.currentRef.sessionId],
     )
-    if (payload) {
+    if (payload && this.view && generation === this.generation) {
       await postToWebview(this.view.webview, { type: "sessionPicker", payload })
     }
   }
@@ -508,17 +631,19 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
   private actionContext() {
     const ref = this.currentRef!
     const view = this.view!
+    const generation = this.generation
+    const active = () => this.generation === generation && !this.state.disposed
     return {
       ref,
       mgr: this.mgr,
-      panel: view as unknown as vscode.WebviewPanel,
+      panel: { webview: { postMessage: (message: unknown) => active() ? view.webview.postMessage(message) : Promise.resolve(false) } } as vscode.WebviewPanel,
       state: this.state,
       log: (message: string) => {
         this.log(message)
       },
-      push: (force?: boolean) => this.push(force, force ? "action:forced" : "action"),
+      push: (force?: boolean) => active() ? this.push(force, force ? "action:forced" : "action") : Promise.resolve(),
       syncSubmitting: async () => {
-        if (!this.current) {
+        if (!active() || !this.current) {
           return
         }
         this.current = patch({

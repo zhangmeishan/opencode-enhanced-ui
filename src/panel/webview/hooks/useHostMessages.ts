@@ -1,5 +1,5 @@
 import React from "react"
-import type { ComposerPathResult, HostMessage, SessionSnapshot } from "../../../bridge/types"
+import type { ComposerPathResult, ExplorerFilePart, HostMessage, SessionSnapshot } from "../../../bridge/types"
 import { reduceSessionSnapshot } from "../../shared/session-reducer"
 import { summarizeSessionSnapshot } from "../../shared/session-summary"
 import { bootstrapFromSnapshot, normalizeSessionPickerPayload, normalizeSnapshotPayload, type AppState, type VsCodeApi } from "../app/state"
@@ -10,6 +10,7 @@ export function dispatchHostMessage(message: HostMessage, handlers: {
   onFileSearchResults: (payload: { requestID: string; query: string; results: ComposerPathResult[] }) => void
   onFocusComposer: () => void
   onRestoreComposer: (payload: { parts: import("../../../bridge/types").ComposerPromptPart[] }) => void
+  onInsertExplorerFiles?: (parts: ExplorerFilePart[]) => void
   onShellCommandSucceeded: () => void
   setPendingMcpActions: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
   setState: React.Dispatch<React.SetStateAction<AppState>>
@@ -136,6 +137,11 @@ export function dispatchHostMessage(message: HostMessage, handlers: {
     return
   }
 
+  if (message?.type === "insertExplorerFiles") {
+    handlers.onInsertExplorerFiles?.(message.parts)
+    return
+  }
+
   if (message?.type === "focusComposer") {
     handlers.onFocusComposer()
     return
@@ -183,6 +189,7 @@ export function useHostMessages({
   onFileSearchResults,
   onFocusComposer,
   onRestoreComposer,
+  onInsertExplorerFiles,
   onShellCommandSucceeded,
   setPendingMcpActions,
   setState,
@@ -193,6 +200,7 @@ export function useHostMessages({
   onFileSearchResults: (payload: { requestID: string; query: string; results: ComposerPathResult[] }) => void
   onFocusComposer: () => void
   onRestoreComposer: (payload: { parts: import("../../../bridge/types").ComposerPromptPart[] }) => void
+  onInsertExplorerFiles?: (parts: ExplorerFilePart[]) => void
   onShellCommandSucceeded: () => void
   setPendingMcpActions: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
   setState: React.Dispatch<React.SetStateAction<AppState>>
@@ -227,6 +235,7 @@ export function useHostMessages({
         onFileSearchResults: (payload) => fileSearchHandlerRef.current(payload),
         onFocusComposer: () => focusComposerHandlerRef.current(),
         onRestoreComposer: (payload) => restoreComposerHandlerRef.current(payload),
+        onInsertExplorerFiles,
         onShellCommandSucceeded: () => shellSucceededHandlerRef.current(),
         setPendingMcpActions,
         setState,
@@ -236,5 +245,5 @@ export function useHostMessages({
     window.addEventListener("message", handler)
     vscode.postMessage({ type: "ready" })
     return () => window.removeEventListener("message", handler)
-  }, [fileRefStatus, onErrorMessage, setPendingMcpActions, setState, vscode])
+  }, [fileRefStatus, onErrorMessage, onInsertExplorerFiles, setPendingMcpActions, setState, vscode])
 }

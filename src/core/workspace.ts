@@ -1,6 +1,6 @@
 import * as vscode from "vscode"
 import { client } from "./sdk"
-import { freeport, health, spawn, startupFailure, stop, type WorkspaceRuntime } from "./server"
+import { formatSpawnError, freeport, health, spawn, startupFailure, stop, type WorkspaceRuntime } from "./server"
 
 export class WorkspaceManager implements vscode.Disposable {
   private state = new Map<string, WorkspaceRuntime>()
@@ -87,7 +87,8 @@ export class WorkspaceManager implements vscode.Disposable {
         return
       }
 
-       if (cur.state === "stopping") {
+      // Let startupFailure collect the launcher diagnostic before publishing an error.
+      if (cur.state === "stopping" || cur.state === "starting") {
         return
       }
 
@@ -101,7 +102,7 @@ export class WorkspaceManager implements vscode.Disposable {
     rt.proc?.on("error", (err) => {
       const cur = this.state.get(rt.workspaceId)
 
-      if (!cur) {
+      if (!cur || cur.proc !== rt.proc || cur.state === "starting" || cur.state === "stopping") {
         return
       }
 
@@ -144,8 +145,6 @@ export class WorkspaceManager implements vscode.Disposable {
 
     const port = await freeport()
     const url = `http://127.0.0.1:${port}`
-    const proc = spawn(dir, port)
-    const startup = startupFailure(proc)
     const rt: WorkspaceRuntime = {
       workspaceId: id,
       dir,
@@ -156,41 +155,46 @@ export class WorkspaceManager implements vscode.Disposable {
       sessions: new Map(),
       sessionStatuses: new Map(),
       sessionsState: "idle",
-      pid: proc.pid,
-      proc,
     }
 
     this.state.set(id, rt)
     this.dirIndex.set(dir, id)
     this.log(rt, `starting server on ${url} for ${hostLabel(folder)} cwd=${dir}`)
-    this.bind(rt)
     this.fire()
 
+    let startup: ReturnType<typeof startupFailure> | undefined
     try {
+      const proc = spawn(dir, port)
+      rt.proc = proc
+      rt.pid = proc.pid
+      startup = startupFailure(proc)
+      this.bind(rt)
       await Promise.race([health(url, 800, 25), startup.promise])
       const live = this.state.get(id)
       if (live !== rt || rt.state === "stopping") {
         startup.dispose()
         return live
       }
-      startup.dispose()
-      rt.sdk = await client(url, dir)
-      if (this.state.get(id) !== rt || rt.state !== "starting" || rt.proc?.exitCode !== null || rt.proc?.signalCode !== null) {
-        rt.sdk = undefined
+      const sdk = await Promise.race([client(url, dir), startup.promise])
+      if (this.state.get(id) !== rt || rt.state !== "starting") {
+        startup.dispose()
         return this.state.get(id)
       }
+      if (proc.exitCode !== null || proc.signalCode !== null) await startup.promise
+      startup.dispose()
+      rt.sdk = sdk
       rt.state = "ready"
       rt.err = undefined
       this.log(rt, `server ready on ${hostLabel(folder)}`)
     } catch (err) {
-      startup.dispose()
+      startup?.dispose()
       const live = this.state.get(id)
       if (live !== rt || rt.state === "stopping") {
         return live
       }
       rt.state = "error"
       rt.sdk = undefined
-      rt.err = text(err)
+      rt.err = !startup && err instanceof Error ? formatSpawnError(err) : text(err)
       this.log(rt, `server failed: ${rt.err}`)
     }
 

@@ -1,3 +1,30 @@
+.oc-editor-session { height: 100%; }
+.oc-sidebar-session { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.oc-sidebar-session-tabs {
+  display: flex;
+  overflow-x: auto;
+  margin-inline: calc(var(--oc-webview-body-inset, 20px) * -1);
+  border-bottom: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--oc-surface-canvas));
+}
+.oc-sidebar-session-tab { display: flex; flex: 0 0 auto; }
+.oc-sidebar-session-tab button {
+  max-width: 180px;
+  padding: 6px 8px;
+  color: var(--vscode-tab-inactiveForeground, var(--oc-fg-muted));
+  background: transparent;
+  border: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.oc-sidebar-session-tab button[aria-current=true] {
+  color: var(--vscode-tab-activeForeground, var(--oc-fg-primary));
+  box-shadow: inset 0 -2px var(--vscode-focusBorder);
+}
+.oc-sidebar-session-tab button:hover { background: var(--vscode-toolbar-hoverBackground); }
+
 .oc-shell {
   height: 100%;
   display: grid;

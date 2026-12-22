@@ -1,10 +1,14 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { once } from "node:events"
 import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { afterEach, describe, test } from "node:test"
 import * as vscode from "vscode"
 import { getOpencodePath } from "../core/settings"
-import { resolveOpencodeCommand } from "../core/server"
+import { resolveOpencodeCommand, spawn, startupFailure, stop } from "../core/server"
 import { checkOpencodeAvailable, isMissingOpencodeError } from "../core/runtime-errors"
 
 const originalGetConfiguration = vscode.workspace.getConfiguration
@@ -94,15 +98,174 @@ describe("opencode binary path setting", () => {
     }
   })
 
-  test("spawn only enables the shell for Windows command scripts", () => {
-    const source = readFileSync(resolve(process.cwd(), "src/core/server.ts"), "utf8")
-    assert.match(source, /useWindowsShell\s*=\s*process\.platform\s*===\s*"win32"/, "server.ts should scope shell usage to Windows scripts")
-    assert.match(source, /shell:\s*useWindowsShell/)
+  test("checks an explicitly quoted executable path containing spaces", { skip: process.platform === "win32" }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "OpenCode path with spaces "))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const command = join(dir, "opencode")
+    await symlink(process.execPath, command)
+    stubConfig({ opencodePath: command })
+    assert.equal((await checkOpencodeAvailable()).ok, true)
+    stubConfig({ opencodePath: `"${command}"` })
+    assert.equal((await checkOpencodeAvailable()).ok, true)
   })
 
-  test("checkOpencodeAvailable uses shell: true so .cmd/.bat files resolve on Windows", () => {
-    const source = readFileSync(resolve(process.cwd(), "src/core/runtime-errors.ts"), "utf8")
-    assert.match(source, /shell:\s*true/, "runtime-errors.ts spawn should include shell: true for cross-platform binary resolution")
+  test("locates the executable from Windows scripts without executing their contents", { skip: process.platform !== "win32" }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "OpenCode 中文 & (dev) %TEMP% ! "))
+    const shim = join(dir, "opencode.cmd")
+    const batch = join(dir, "opencode.bat")
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const installed = join(dir, "custom install")
+    await mkdir(installed)
+    const executable = join(installed, "opencode.exe")
+    await copyFile(process.execPath, executable)
+    await writeFile(shim, '@echo off\r\nexit /b 99\r\n"%dp0%\\custom install\\opencode.exe" %*\r\n')
+    await writeFile(batch, `@echo off\r\nexit /b 99\r\n"${executable}" %*\r\n`)
+    const previous = { PATH: process.env.PATH, APPDATA: process.env.APPDATA, NPM_CONFIG_PREFIX: process.env.NPM_CONFIG_PREFIX }
+    t.after(() => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    })
+    process.env.PATH = dir
+    delete process.env.APPDATA
+    delete process.env.NPM_CONFIG_PREFIX
+
+    for (const configured of [shim, `"${shim}"`, batch, ""]) {
+      stubConfig({ opencodePath: configured })
+      assert.deepEqual(await checkOpencodeAvailable(), { ok: true, output: process.version })
+      const child = spawn(dir, 9876)
+      await once(child, "close")
+      assert.equal(child.spawnfile, executable)
+    }
+  })
+
+  test("finds the per-user npm launcher without the terminal PATH and diagnoses an invalid override", { skip: process.platform !== "win32" }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-host-"))
+    const previous = { PATH: process.env.PATH, APPDATA: process.env.APPDATA }
+    t.after(async () => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      await rm(dir, { recursive: true, force: true })
+    })
+    process.env.APPDATA = join(dir, "Roaming")
+    process.env.PATH = dir
+    const npm = join(process.env.APPDATA, "npm")
+    await mkdir(npm, { recursive: true })
+    await copyFile(process.execPath, join(npm, "opencode.exe"))
+    await writeFile(join(npm, "opencode.cmd"), '"%~dp0opencode.exe" %*\r\n')
+
+    for (const configured of ["", "%APPDATA%\\npm\\opencode.cmd"]) {
+      stubConfig({ opencodePath: configured })
+      assert.deepEqual(await checkOpencodeAvailable(), { ok: true, output: process.version })
+    }
+    const missing = join(dir, "你的用户名", "opencode.cmd")
+    stubConfig({ opencodePath: missing })
+    const result = await checkOpencodeAvailable()
+    assert.equal(result.ok, false)
+    if (result.ok) return
+    assert.ok(result.message.includes(missing))
+    assert.match(result.message, /placeholder/i)
+    assert.throws(() => spawn(dir, 9876), /placeholder/i)
+  })
+
+  test("prefers a native Windows executable over an earlier shim and honors an explicit shim", { skip: process.platform !== "win32" }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "OpenCode launch priority "))
+    const previous = { PATH: process.env.PATH, PATHEXT: process.env.PATHEXT, APPDATA: process.env.APPDATA }
+    t.after(async () => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      await rm(dir, { recursive: true, force: true })
+    })
+    process.env.APPDATA = join(dir, "Roaming")
+    const npm = join(process.env.APPDATA, "npm")
+    const bin = join(dir, "bin")
+    await mkdir(npm, { recursive: true })
+    await mkdir(bin)
+    const shim = join(npm, "opencode.cmd")
+    const executable = join(bin, "opencode.exe")
+    await writeFile(shim, '"%~dp0node_modules\\opencode-ai\\bin\\opencode.exe" %*\r\n')
+    await copyFile(process.execPath, executable)
+    process.env.PATH = `${npm};${bin}`
+    process.env.PATHEXT = ".CMD;.EXE;.BAT"
+
+    stubConfig({})
+    assert.deepEqual(await checkOpencodeAvailable(), { ok: true, output: process.version })
+    const direct = spawn(dir, 9876)
+    await once(direct, "close")
+    assert.equal(direct.spawnfile, executable)
+
+    const installed = join(npm, "node_modules", "opencode-ai", "bin")
+    await mkdir(installed, { recursive: true })
+    await copyFile(process.execPath, join(installed, "opencode.exe"))
+    process.env.PATH = bin
+    await rm(executable)
+    assert.deepEqual(await checkOpencodeAvailable(), { ok: true, output: process.version })
+    const npmNative = spawn(dir, 9876)
+    await once(npmNative, "close")
+    assert.equal(npmNative.spawnfile, join(installed, "opencode.exe"))
+
+    stubConfig({ opencodePath: shim })
+    assert.deepEqual(await checkOpencodeAvailable(), { ok: true, output: process.version })
+    const fromShim = spawn(dir, 9876)
+    await once(fromShim, "close")
+    assert.equal(fromShim.spawnfile, join(installed, "opencode.exe"))
+  })
+
+  test("reports the shim path when its executable cannot be found", { skip: process.platform !== "win32" }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-missing-target-"))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const shim = join(dir, "opencode.cmd")
+    await writeFile(shim, '"%~dp0missing\\opencode.exe" %*\r\n')
+    stubConfig({ opencodePath: shim })
+    const result = await checkOpencodeAvailable()
+    assert.equal(result.ok, false)
+    if (result.ok) return
+    assert.ok(result.message.includes(shim))
+    assert.ok(result.message.includes(join(dir, "missing", "opencode.exe")))
+    assert.throws(() => spawn(dir, 9876), /opencode-ui\.opencodePath/)
+  })
+
+  test("reports the child error when a launcher exits before ready", { skip: process.platform === "win32" }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-launch-"))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const shim = join(dir, "opencode")
+    await writeFile(shim, "#!/bin/sh\necho 'OpenCode target is missing' >&2\nexit 1\n", { mode: 0o755 })
+    stubConfig({ opencodePath: shim })
+    const child = spawn(dir, 9876)
+    await assert.rejects(startupFailure(child).promise, /OpenCode target is missing/)
+  })
+
+  test("stops the Windows executable without depending on PATH", { skip: process.platform !== "win32" }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "OpenCode shutdown "))
+    const previous = process.env.PATH
+    const killer = join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe")
+    const executable = join(dir, "opencode.exe")
+    await copyFile(process.execPath, executable)
+    await writeFile(join(dir, "serve"), "console.log(process.pid); setInterval(() => {}, 1000)")
+    process.env.PATH = dir
+    stubConfig({ opencodePath: executable })
+    let targetPid: number | undefined
+    const child = spawn(dir, 9876)
+    t.after(async () => {
+      if (previous === undefined) delete process.env.PATH
+      else process.env.PATH = previous
+      if (targetPid) {
+        try { execFileSync(killer, ["/pid", String(targetPid), "/t", "/f"], { stdio: "ignore" }) } catch {}
+      }
+      await rm(dir, { recursive: true, force: true })
+    })
+    const [pid] = await once(child.stdout!, "data", { signal: AbortSignal.timeout(5000) })
+    targetPid = Number(String(pid).trim())
+    assert.ok(Number.isInteger(targetPid) && targetPid > 0)
+    const closed = once(child, "close", { signal: AbortSignal.timeout(5000) })
+    await Promise.all([stop(child), closed])
+    assert.throws(() => process.kill(targetPid!, 0), { code: "ESRCH" })
+    targetPid = undefined
   })
 
   test("declares opencode-ui.opencodePath in the extension configuration", () => {

@@ -348,6 +348,19 @@ describe("SessionStore child session filtering", () => {
     assert.equal(harness.rt.sessionStatuses.has(opened.id), false)
   })
 
+  test("ignores an old session list even before the replacement runtime starts its own refresh", async () => {
+    const harness = createHarness()
+    const response = deferred<{ data?: SessionInfo[] }>()
+    harness.rt.sdk = { session: { list: () => response.promise, status: async () => ({ data: {} }) } }
+    const refresh = harness.store.refresh("ws-1", true)
+    const current = info("current", 5)
+    harness.setRuntime({ ...harness.rt, sessions: new Map([[current.id, current]]), sessionsState: "ready", sdk: undefined })
+
+    response.resolve({ data: [info("old", 1)] })
+    await refresh
+    assert.deepEqual(harness.store.list("ws-1"), [current])
+  })
+
   test("refresh filters archived root sessions out of the sidebar list", async () => {
     const harness = createHarness()
     const active = info("active", 4)
@@ -400,5 +413,21 @@ describe("SessionStore child session filtering", () => {
 
     assert.equal(harness.rt.sessionsState, "error")
     assert.equal(listCalls, 1)
+  })
+
+  test("keeps existing sessions when the list response has no data and accepts a confirmed empty retry", async () => {
+    const harness = createHarness()
+    const previous = harness.store.list("ws-1")
+    let data: SessionInfo[] | undefined
+    harness.rt.sdk = { session: { list: async () => ({ data }), status: async () => ({ data: {} }) } }
+
+    await harness.store.refresh("ws-1", true)
+    assert.equal(harness.rt.sessionsState, "error")
+    assert.deepEqual(harness.store.list("ws-1"), previous)
+
+    data = []
+    await harness.store.refresh("ws-1", true)
+    assert.equal(harness.rt.sessionsState, "ready")
+    assert.deepEqual(harness.store.list("ws-1"), [])
   })
 })

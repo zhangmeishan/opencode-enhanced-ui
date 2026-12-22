@@ -1,6 +1,6 @@
 import * as vscode from "vscode"
 import { getModelVariant, mergeProviders, modelConfigValue, parseModelConfigValue, redactConfigSecrets, resolveSettingsModel, saveOpenCodeConfig, setAgentModelVariant, setConfigModel, setConfigPlugins, setProviderMeta, setProviderModel, setModelVariant } from "./opencode-config"
-import { deleteSettingsDefinition, editWorkspaceSettings, readSettingsConfig, type SettingsDeletion } from "./opencode-settings-files"
+import { deleteSettingsDefinition, editGlobalSettings, editWorkspaceSettings, readSettingsConfig, type SettingsDeletion } from "./opencode-settings-files"
 import type { Client } from "./sdk"
 import type { WorkspaceManager } from "./workspace"
 
@@ -81,7 +81,7 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
     apiKey?: string
     defaultAgent?: string
     smallModel?: string
-    plugins?: string[]
+    plugins?: unknown[]
     providerName?: string
     baseURL?: string
     modelName?: string
@@ -215,17 +215,22 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
               const model = parseModelConfigValue(message.smallModel)
               next.small_model = model ? modelConfigValue(model.providerID, model.modelID) : undefined
             }
-            return message.plugins ? setConfigPlugins(next, message.plugins.filter((plugin) => plugin.trim()).map(parsePluginValue)) : next
+            return next
           }
           if (!message.providerID || !message.modelID) throw new Error("Select a provider and model to save the default.")
           const next = setConfigModel(current, message.providerID, message.modelID)
           return message.variant === undefined ? next : setModelVariant(next, message.providerID, message.modelID, message.variant)
         }
+        let restartRequired = scope === "workspace"
         if (scope === "workspace") await editWorkspaceSettings(runtime.dir, update)
-        else await saveOpenCodeConfig(runtime.sdk, runtime.dir, scope, update(await readSettingsConfig(runtime.dir, scope)))
+        else {
+          const { patch, removed } = await editGlobalSettings(runtime.dir, update)
+          if (Object.keys(patch).length) await saveOpenCodeConfig(runtime.sdk, runtime.dir, scope, patch)
+          restartRequired = removed
+        }
         panel.webview.postMessage({ type: "saved" })
-        if (scope === "workspace") {
-          const action = await vscode.window.showInformationMessage("OpenCode workspace settings saved. Restart the workspace server to apply changes.", "Restart Server")
+        if (restartRequired) {
+          const action = await vscode.window.showInformationMessage("OpenCode settings saved. Restart the workspace server to apply changes.", "Restart Server")
           if (action === "Restart Server") await mgr.restart(selected.workspaceId)
         }
         await load()
@@ -237,9 +242,12 @@ export async function openOpenCodeSettings(mgr: WorkspaceManager) {
     if (message.type === "installPlugins" && runtime?.sdk) {
       try {
         panel.webview.postMessage({ type: "pluginProgress", status: "saving", message: `Saving plugin configuration to ${scope === "global" ? "global" : "workspace"} settings…` })
-        const plugins = (message.plugins ?? []).filter((plugin) => plugin.trim()).map(parsePluginValue)
-        if (scope === "workspace") await editWorkspaceSettings(runtime.dir, current => setConfigPlugins(current, plugins))
-        else await saveOpenCodeConfig(runtime.sdk, runtime.dir, scope, { plugin: plugins })
+        const requested = message.plugins ?? []
+        if (scope === "workspace") await editWorkspaceSettings(runtime.dir, current => setConfigPlugins(current, restorePluginValues(current, requested)))
+        else {
+          const current = await readSettingsConfig(runtime.dir, scope)
+          await saveOpenCodeConfig(runtime.sdk, runtime.dir, scope, { plugin: restorePluginValues(current, requested) })
+        }
         panel.webview.postMessage({ type: "pluginProgress", status: "restarting", message: "Configuration saved. Restarting OpenCode to load plugins…" })
         await mgr.restart(selected.workspaceId)
         const restarted = mgr.get(selected.workspaceId)
@@ -597,11 +605,15 @@ function clearModelForm() {
 
 function fillAgentSelects(agentId, modelId, variantId) {
   const agent = data.agents.find(a => a.name === el(agentId).value)
-  const preferred = agent && agent.model ? agent.model.providerID + '/' + agent.model.modelID : (data.selectedModel ? data.selectedModel.providerID + '/' + data.selectedModel.modelID : '')
+  const config = agentId === 'setupAgent' ? configFor(el('agentScope').value).agent?.[el(agentId).value] : undefined
+  const preferred = config?.model || (agent && agent.model ? agent.model.providerID + '/' + agent.model.modelID : (data.selectedModel ? data.selectedModel.providerID + '/' + data.selectedModel.modelID : ''))
   fill(el(modelId), allModelRefs(), false)
   ensureValue(el(modelId), preferred)
+  updateAgentVariants(modelId, variantId, config ? config.variant : agent && agent.variant)
+}
+
+function updateAgentVariants(modelId, variantId, current) {
   const ref = parseRef(el(modelId).value)
-  const current = agent && agent.variant ? agent.variant : ''
   const options = ref ? variantsOf(ref.providerID, ref.modelID) : []
   if (current && options.indexOf(current) < 0) options.push(current)
   fill(el(variantId), [{ value: '', label: '(默认)' }].concat(options.map(value => ({ value: value, label: value }))), false)
@@ -673,9 +685,10 @@ el('providerScope').addEventListener('change', () => {
 })
 el('agentDefaultScope').addEventListener('change', () => { el('defaultAgent').value = String((configFor(el('agentDefaultScope').value) || {}).default_agent || '') })
 el('setupAgent').addEventListener('change', () => fillAgentSelects('setupAgent', 'agentModel', 'agentVariant'))
-el('agentModel').addEventListener('change', () => fillAgentSelects('setupAgent', 'agentModel', 'agentVariant'))
+el('agentScope').addEventListener('change', () => { if (data) fillAgentSelects('setupAgent', 'agentModel', 'agentVariant') })
+el('agentModel').addEventListener('change', () => { if (data) updateAgentVariants('agentModel', 'agentVariant') })
 el('pluginAgent').addEventListener('change', () => fillAgentSelects('pluginAgent', 'pluginAgentModel', 'pluginAgentVariant'))
-el('pluginAgentModel').addEventListener('change', () => fillAgentSelects('pluginAgent', 'pluginAgentModel', 'pluginAgentVariant'))
+el('pluginAgentModel').addEventListener('change', () => { if (data) updateAgentVariants('pluginAgentModel', 'pluginAgentVariant') })
 el('pluginScope').addEventListener('change', () => { syncPlugins(); renderPlugins() })
 el('jsonScope').addEventListener('change', renderJson)
 el('reload').onclick = () => vscode.postMessage({ type: 'ready' })
@@ -777,8 +790,23 @@ function providerMeta(...configs: Record<string, unknown>[]) {
 
 type ProviderMetaEntry = { name?: string; baseURL?: string; hasApiKey?: boolean }
 
-function pluginsDescription(plugins: string[]) {
-  return plugins.length ? plugins.join(", ") : "the configured plugins"
+function restorePluginValues(config: Record<string, unknown>, requested: unknown[]) {
+  const original = Array.isArray(config.plugin) ? config.plugin : []
+  const redacted = redactConfigSecrets({ plugin: original }).plugin as unknown[]
+  return requested.flatMap(entry => {
+    if (typeof entry === "string" && entry.trim()) return [parsePluginValue(entry.trim())]
+    if (Array.isArray(entry)) {
+      const match = redacted.findIndex(item => JSON.stringify(item) === JSON.stringify(entry))
+      if (match >= 0) return [original[match]]
+      throw new Error("OpenCode plugin options have changed. Reload settings before saving.")
+    }
+    return []
+  })
+}
+
+function pluginsDescription(plugins: unknown[]) {
+  const names = plugins.flatMap(entry => typeof entry === "string" ? [entry] : Array.isArray(entry) && typeof entry[0] === "string" ? [entry[0]] : [])
+  return names.length ? names.join(", ") : "the configured plugins"
 }
 
 function errorText(error: unknown) {

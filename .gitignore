@@ -7,7 +7,7 @@
 /dist
 /.wdio-vscode
 /test/e2e/fixtures/*.log
-/*.vsix
+/opencode-enhanced-ui-0.*.vsix
 /package-lock.json
 docs/.DS_Store
 docs/screenshots/.DS_Store

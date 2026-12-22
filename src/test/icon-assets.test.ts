@@ -11,8 +11,8 @@ type ExtensionManifest = {
   contributes?: {
     icons?: Record<string, { default: { fontPath: string; fontCharacter: string } }>
     viewsContainers?: {
-      activitybar?: Array<{ icon?: string }>
-      secondarySidebar?: Array<{ icon?: string }>
+      activitybar?: Array<{ id: string; icon?: string }>
+      secondarySidebar?: Array<{ id: string; icon?: string }>
     }
     commands?: Array<{
       command?: string
@@ -58,10 +58,10 @@ describe("extension icon assets", () => {
       ...manifest.contributes?.viewsContainers?.secondarySidebar ?? [],
     ]
 
-    assert.equal(containers.length, 2)
-    for (const container of containers) {
-      assert.equal(container.icon, "$(opencode-ui-logo)")
+    for (const id of ["opencode-ui", "opencode-ui-secondary"]) {
+      assert.equal(containers.find(container => container.id === id)?.icon, "$(opencode-ui-logo)")
     }
+    assert.equal(containers.find(container => container.id === "opencode-ui-preview")?.icon, "$(preview)")
   })
 
   test("OpenCode font logo resolves to a packaged WOFF resource", () => {

@@ -20,6 +20,13 @@
   justify-self: stretch;
 }
 
+.oc-userMessageTime {
+  color: var(--oc-fg-muted);
+  font-family: var(--oc-ui);
+  font-size: var(--oc-font-size-sm);
+  line-height: 1.4;
+}
+
 .oc-turnUser {
   position: relative;
   padding: 6px 96px 6px 12px;
@@ -189,6 +196,9 @@
   font-family: var(--oc-ui);
   font-size: var(--oc-font-size-sm);
   line-height: 1.4;
+}
+
+.oc-assistantReplyFooter .oc-messageActionBtn {
   opacity: 0;
   pointer-events: none;
   transform: translateY(-2px);
@@ -197,6 +207,13 @@
 
 .oc-assistantReplyWrap:hover .oc-assistantReplyFooter,
 .oc-assistantReplyWrap:focus-within .oc-assistantReplyFooter {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.oc-assistantReplyWrap:hover .oc-assistantReplyFooter .oc-messageActionBtn,
+.oc-assistantReplyWrap:focus-within .oc-assistantReplyFooter .oc-messageActionBtn {
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
@@ -1003,4 +1020,3 @@
   min-height: 0;
   overflow: hidden;
 }
-

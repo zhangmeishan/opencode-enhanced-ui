@@ -26,16 +26,7 @@ export function MarkdownBlock({ fileRefStatus, onOpenFile, onResolveFileRefs, co
     if (!(target instanceof Element)) {
       return
     }
-    const link = target.closest("a")
-    if (link instanceof HTMLAnchorElement) {
-      const fileRef = parseAnchorFileReference(link.getAttribute("href") || "", link.textContent || "")
-      if (fileRef && fileRefStatus.get(fileRef.key) !== false) {
-        event.preventDefault()
-        event.stopPropagation()
-        onOpenFile(fileRef.filePath, fileRef.line)
-      }
-      return
-    }
+    if (target.closest("a")) return
     const inlineCode = target.closest(".oc-inlineCode")
     if (inlineCode instanceof HTMLElement) {
       if (!event.metaKey && !event.ctrlKey) {
@@ -84,12 +75,18 @@ function createMarkdown() {
       return renderMarkdownCodeWindow(value, language)
     },
   })
+  const validateLink = instance.validateLink
+  // File links are resolved by the extension host, not navigated by the webview.
+  instance.validateLink = href => /^file:\/\//i.test(href) || validateLink(href)
   installTaskListSupport(instance)
   const linkDefault = instance.renderer.rules.link_open
   instance.renderer.rules.link_open = (...args: Parameters<NonNullable<typeof linkDefault>>) => {
     const [tokens, idx, options, env, self] = args
     const href = tokens[idx]?.attrGet("href") || ""
-    if (!parseAnchorFileReference(href, linkLabel(tokens, idx))) {
+    const autoLinked = tokens[idx]?.markup === "linkify"
+    const file = parseAnchorFileReference(href, autoLinked ? linkLabel(tokens, idx) : "")
+    if (file && autoLinked) tokens[idx]?.attrSet("data-auto-file", "true")
+    if (!file) {
       tokens[idx]?.attrSet("target", "_blank")
       tokens[idx]?.attrSet("rel", "noreferrer noopener")
     }

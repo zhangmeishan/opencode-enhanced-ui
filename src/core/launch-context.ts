@@ -1,5 +1,5 @@
 import * as path from "node:path"
-import type { ComposerFileSelection, ComposerPromptPart } from "../bridge/types"
+import type { ComposerFileSelection, ComposerPromptPart, ExplorerFilePart } from "../bridge/types"
 
 export type LaunchSeed = {
   workspaceId: string
@@ -52,7 +52,16 @@ export function buildExplorerSeed(input: {
   }
 }
 
-function filePart(relativePath: string, selection?: ComposerFileSelection): ComposerPromptPart {
+export function explorerFilesForSession(seed: LaunchSeed, sessionDir: string) {
+  return seed.parts.flatMap((part) => {
+    if (part.type !== "file") return []
+    if (sessionDir === seed.dir) return [part]
+    const absolute = path.resolve(seed.dir, part.path)
+    return [filePart(relativeWorkspacePath(sessionDir, absolute) ?? absolute, part.selection)]
+  })
+}
+
+function filePart(relativePath: string, selection?: ComposerFileSelection): ExplorerFilePart {
   const value = selection
     ? `@${relativePath}#${selection.startLine}${selection.endLine ? `-${selection.endLine}` : ""}`
     : `@${relativePath}`

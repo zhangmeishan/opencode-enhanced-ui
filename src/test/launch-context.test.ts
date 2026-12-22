@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
+import { resolve } from "node:path"
 import { describe, test } from "node:test"
 
-import { buildEditorSeed, buildExplorerSeed } from "../core/launch-context"
+import { buildEditorSeed, buildExplorerSeed, explorerFilesForSession } from "../core/launch-context"
 
 describe("launch context", () => {
   test("uses selection lines when the editor selection is not empty", () => {
@@ -83,5 +84,13 @@ describe("launch context", () => {
     })
 
     assert.equal(seed, undefined)
+  })
+
+  test("preserves the selected file path when the sidebar session is in another workspace", () => {
+    const seed = buildExplorerSeed({ workspaceId: "file:///project-a", workspaceDir: "/project-a", filePaths: ["/project-a/src/app.ts"] })
+    assert.ok(seed)
+    const [file] = explorerFilesForSession(seed, "/project-b")
+    assert.equal(file.path, resolve("/project-a", "src/app.ts"))
+    assert.equal(file.source.value, `@${file.path}`)
   })
 })

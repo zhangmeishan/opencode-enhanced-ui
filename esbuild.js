@@ -1,4 +1,5 @@
 const esbuild = require("esbuild")
+const { cp, mkdir } = require("node:fs/promises")
 
 const production = process.argv.includes("--production")
 const watch = process.argv.includes("--watch")
@@ -27,6 +28,11 @@ const plugin = {
 }
 
 async function main() {
+  // Keep PDF rendering local, including fonts used by PDFs without embedded fonts.
+  await mkdir("dist/file-preview-pdf", { recursive: true })
+  await Promise.all(["cmaps", "standard_fonts", "LICENSE"].map(name =>
+    cp(`node_modules/pdfjs-dist/${name}`, `dist/file-preview-pdf/${name}`, { recursive: true }),
+  ))
   const ctx = await Promise.all([
     esbuild.context({
       entryPoints: ["src/extension.ts"],
@@ -59,6 +65,28 @@ async function main() {
       loader: {
         ".css": "css",
       },
+      logLevel: "silent",
+      plugins: [plugin],
+    }),
+    esbuild.context({
+      entryPoints: { "file-preview": "src/sidebar/file-preview-webview/index.ts" },
+      bundle: true,
+      format: "iife",
+      minify: production,
+      platform: "browser",
+      target: ["es2022"],
+      outdir: "dist",
+      logLevel: "silent",
+      plugins: [plugin],
+    }),
+    esbuild.context({
+      entryPoints: { "file-preview-worker": "node_modules/pdfjs-dist/build/pdf.worker.mjs" },
+      bundle: true,
+      format: "esm",
+      minify: production,
+      platform: "browser",
+      target: ["es2022"],
+      outdir: "dist",
       logLevel: "silent",
       plugins: [plugin],
     }),

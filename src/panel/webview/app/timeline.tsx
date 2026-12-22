@@ -303,6 +303,9 @@ function TimelineBlockView({
                 <div className="oc-queuedBadge">QUEUED</div>
               </div>
             ) : null}
+            <time className="oc-userMessageTime" dateTime={messageDateTime(block.message.info.time.created)}>
+              {formatTime(block.message.info.time.created)}
+            </time>
             {commandPrompt || skillMatch || attachmentPills.length > 0 ? (
               <div className="oc-attachmentRow">
                 {commandPrompt ? (
@@ -745,9 +748,10 @@ function AssistantReplyMeta({ AgentBadge, messages }: { AgentBadge: ({ name }: {
 
   return (
     <div className="oc-assistantReplyMeta">
+      {first ? <time dateTime={messageDateTime(first.time.created)}>{formatTime(first.time.created)}</time> : null}
       {items.map((item, index) => (
         <React.Fragment key={index}>
-          {index > 0 ? <span className="oc-turnMetaSep">·</span> : null}
+          <span className="oc-turnMetaSep">·</span>
           {item}
         </React.Fragment>
       ))}
@@ -1654,12 +1658,29 @@ function assistantDuration(first?: MessageInfo, last?: MessageInfo) {
 }
 
 function assistantTokens(info?: MessageInfo) {
-  const output = info?.tokens?.output
-  const reasoning = info?.tokens?.reasoning
-  const tokens: string[] = []
-  if (typeof output === "number" && output > 0) tokens.push(`${output} out`)
-  if (typeof reasoning === "number" && reasoning > 0) tokens.push(`${reasoning} reasoning`)
-  return tokens.join(" · ")
+  if (!info?.tokens) return ""
+  const input = finiteTokenCount(info.tokens.input)
+  const output = finiteTokenCount(info.tokens.output)
+  const reasoning = finiteTokenCount(info.tokens.reasoning)
+  const cacheRead = finiteTokenCount(info.tokens.cache?.read)
+  const cacheWrite = finiteTokenCount(info.tokens.cache?.write)
+  const cache = cacheRead + cacheWrite
+  const total = input + output + reasoning + cache
+  const summary: string[] = []
+  if (input) summary.push(`in ${formatTokenCount(input)}`)
+  if (output) summary.push(`out ${formatTokenCount(output)}`)
+  if (reasoning) summary.push(`reasoning ${formatTokenCount(reasoning)}`)
+  if (cache) summary.push(`cache ${formatTokenCount(cache)}`)
+  if (total) summary.push(`total ${formatTokenCount(total)}`)
+  return summary.join(" · ")
+}
+
+function finiteTokenCount(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+function formatTokenCount(value: number) {
+  return new Intl.NumberFormat().format(value)
 }
 
 function assistantErrorText(info?: MessageInfo) {
@@ -1668,11 +1689,17 @@ function assistantErrorText(info?: MessageInfo) {
 }
 
 function formatTime(value?: number) {
-  if (typeof value !== "number") {
-    return ""
-  }
+  if (typeof value !== "number") return ""
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ""
+  const pad = (n: number) => String(n).padStart(2, "0")
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function messageDateTime(value: number) {
   try {
-    return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    return new Date(value).toISOString()
   } catch {
     return ""
   }

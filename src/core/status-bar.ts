@@ -2,7 +2,7 @@ import * as vscode from "vscode"
 import type { RuntimeState } from "./server"
 import { displaySessionTitle } from "./session-titles"
 import { WorkspaceManager } from "./workspace"
-import { SessionPanelManager } from "../panel/provider"
+import type { SessionViewProvider } from "../sidebar/session-view-provider"
 
 type RuntimeChoice = {
   workspaceId: string
@@ -55,7 +55,7 @@ export class OpenCodeStatusBar implements vscode.Disposable {
 
   constructor(
     private mgr: WorkspaceManager,
-    private panels: SessionPanelManager,
+    private sidebar: Pick<SessionViewProvider, "activeSession" | "onDidChangeActiveSession">,
   ) {
     this.item.name = "OpenCode"
     this.item.command = "opencode-ui.statusBarAction"
@@ -64,7 +64,7 @@ export class OpenCodeStatusBar implements vscode.Disposable {
       this.mgr.onDidChange(() => {
         this.update()
       }),
-      this.panels.onDidChangeActiveSession(() => {
+      this.sidebar.onDidChangeActiveSession(() => {
         this.update()
       }),
       vscode.window.onDidChangeActiveTextEditor(() => {
@@ -90,7 +90,7 @@ export class OpenCodeStatusBar implements vscode.Disposable {
   }
 
   private currentState() {
-    const active = this.panels.activeSession()
+    const active = this.sidebar.activeSession()
 
     if (active) {
       const rt = this.mgr.get(active.workspaceId)

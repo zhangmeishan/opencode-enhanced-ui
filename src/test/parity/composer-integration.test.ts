@@ -14,7 +14,7 @@ describe("composer integration visibility", () => {
     const workspace = [
       "src/core/sdk.ts",
       "src/extension.ts",
-      "src/core/tabs.ts",
+      "src/core/status-bar.ts",
       "src/bridge/host.ts",
       "src/bridge/types.ts",
       "src/core/commands.ts",
@@ -35,7 +35,7 @@ describe("composer integration visibility", () => {
       "src/panel/provider/file-search.test.ts",
       "src/panel/provider/file-search.ts",
       "src/panel/provider/files.ts",
-      "src/panel/provider/index.ts",
+      "src/sidebar/session-view-provider.ts",
       "src/panel/provider/mutations.ts",
       "src/panel/provider/navigation.ts",
       "src/panel/provider/reducer.ts",

@@ -2,9 +2,8 @@ import assert from "node:assert/strict"
 import { describe, test } from "node:test"
 import * as vscode from "vscode"
 
-import type { SessionPanelRef } from "../bridge/types"
 import type { SessionInfo, SessionStatus } from "../core/sdk"
-import { forkSessionMessage, manageSessionTags, openWorkspaceInBrowser, renameSession, resolveNewSessionOpenColumn, resolveReusableNewSession, resolveSeedSessionTarget } from "../core/commands"
+import { forkSessionMessage, manageSessionTags, openWorkspaceInBrowser, renameSession, resolveReusableNewSession } from "../core/commands"
 
 function session(id: string, updated: number, title = `New session - ${id}`): SessionInfo {
   return {
@@ -17,60 +16,6 @@ function session(id: string, updated: number, title = `New session - ${id}`): Se
     },
   }
 }
-
-describe("resolveSeedSessionTarget", () => {
-  test("prefers a visible session in the same workspace before the most recent one", () => {
-    const visible = {
-      workspaceId: "file:///workspace-a",
-      dir: "/workspace-a",
-      sessionId: "session-visible",
-    } satisfies SessionPanelRef
-
-    const recent = {
-      workspaceId: "file:///workspace-a",
-      dir: "/workspace-a",
-      sessionId: "session-recent",
-    } satisfies SessionPanelRef
-
-    const target = resolveSeedSessionTarget({
-      workspaceId: "file:///workspace-a",
-      visibleSession: visible,
-      recentSession: recent,
-    })
-
-    assert.deepEqual(target, visible)
-  })
-
-  test("reuses the most recent open session in the same workspace when no panel is active", () => {
-    const recent = {
-      workspaceId: "file:///workspace-a",
-      dir: "/workspace-a",
-      sessionId: "session-1",
-    } satisfies SessionPanelRef
-
-    const target = resolveSeedSessionTarget({
-      workspaceId: "file:///workspace-a",
-      recentSession: recent,
-    })
-
-    assert.deepEqual(target, recent)
-  })
-
-  test("ignores open sessions from other workspaces", () => {
-    const recent = {
-      workspaceId: "file:///workspace-b",
-      dir: "/workspace-b",
-      sessionId: "session-2",
-    } satisfies SessionPanelRef
-
-    const target = resolveSeedSessionTarget({
-      workspaceId: "file:///workspace-a",
-      recentSession: recent,
-    })
-
-    assert.equal(target, undefined)
-  })
-})
 
 describe("resolveReusableNewSession", () => {
   test("reuses the most recent empty default new session and marks older ones as stale", () => {
@@ -136,12 +81,6 @@ describe("resolveReusableNewSession", () => {
 
     assert.equal(target.keep, undefined)
     assert.deepEqual(target.stale, [])
-  })
-})
-
-describe("resolveNewSessionOpenColumn", () => {
-  test("opens newly created session panels beside the current editor column", () => {
-    assert.equal(resolveNewSessionOpenColumn(), vscode.ViewColumn.Beside)
   })
 })
 

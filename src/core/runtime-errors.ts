@@ -1,7 +1,5 @@
-import * as cp from "node:child_process"
 import * as vscode from "vscode"
-import { resolveOpencodeCommand, type WorkspaceRuntime } from "./server"
-import { getOpencodePath } from "./settings"
+import { formatSpawnError, launchOpencode, stop, type WorkspaceRuntime } from "./server"
 
 const MISSING_OPENCODE_MARKERS = [
   "was not found on the current host PATH",
@@ -19,10 +17,11 @@ export function isMissingOpencodeError(message?: string) {
   return MISSING_OPENCODE_MARKERS.some((marker) => message.includes(marker))
 }
 
-export function missingOpencodeMessage(rt?: Pick<WorkspaceRuntime, "name">) {
+export function missingOpencodeMessage(rt?: Pick<WorkspaceRuntime, "name" | "err">) {
+  if (rt?.err) return rt.err
   const host = vscode.env.remoteName || "local"
   const target = rt?.name ? ` for ${rt.name}` : ""
-  return `OpenCode UI could not start opencode${target}. Install the opencode CLI on the current ${host} host and ensure it is available on PATH.`
+  return `OpenCode UI could not start opencode${target}. On the current ${host} host, check PATH or set "opencode-ui.opencodePath" to the full path of the OpenCode executable.`
 }
 
 export function runtimeNotReadyMessage(rt?: Pick<WorkspaceRuntime, "name" | "err">) {
@@ -41,24 +40,21 @@ export function runtimeNotReadyMessage(rt?: Pick<WorkspaceRuntime, "name" | "err
   return "Wait for the workspace server to become ready first."
 }
 
-export async function checkOpencodeAvailable() {
-  const command = resolveOpencodeCommand(getOpencodePath())
-  return await new Promise<{ ok: true; output: string } | { ok: false; message: string }>((resolve) => {
-    const proc = cp.spawn(command, ["--version"], {
-      shell: true,
-      env: {
-        ...process.env,
-        OPENCODE_CALLER: "vscode-ui",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    })
+type EnvironmentCheck = { ok: true; output: string } | { ok: false; message: string }
 
+export async function checkOpencodeAvailable(): Promise<EnvironmentCheck> {
+  let proc: ReturnType<typeof launchOpencode>
+  try {
+    proc = launchOpencode({ kind: "check" })
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? formatSpawnError(error) : String(error) }
+  }
+  return await new Promise<EnvironmentCheck>((resolve) => {
     let stdout = ""
     let stderr = ""
     let settled = false
 
-    const finish = (result: { ok: true; output: string } | { ok: false; message: string }) => {
+    const finish = (result: EnvironmentCheck) => {
       if (settled) {
         return
       }
@@ -77,20 +73,10 @@ export async function checkOpencodeAvailable() {
     })
 
     proc.once("error", (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") {
-        finish({ ok: false, message: `command "${command}" was not found on the current host PATH` })
-        return
-      }
-
-      if (err.code === "EACCES") {
-        finish({ ok: false, message: `command "${command}" is not executable on the current host` })
-        return
-      }
-
-      finish({ ok: false, message: err.message || String(err) })
+      finish({ ok: false, message: formatSpawnError(err) })
     })
 
-    proc.once("exit", (code, signal) => {
+    proc.once("close", (code, signal) => {
       if (code === 0) {
         const output = stdout.trim() || stderr.trim() || "opencode is available"
         finish({ ok: true, output })
@@ -102,11 +88,8 @@ export async function checkOpencodeAvailable() {
     })
 
     const timer = setTimeout(() => {
-      try {
-        proc.kill("SIGTERM")
-      } catch {}
-
       finish({ ok: false, message: "timed out while checking opencode availability" })
+      void stop(proc)
     }, 5000)
   })
 }

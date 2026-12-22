@@ -39,7 +39,7 @@ export async function buildSessionSnapshot({ ref, mgr, log, isSubmitting, messag
     }
   }
 
-  if (rt.state === "starting" || rt.state === "stopping" || !rt.sdk) {
+  if (rt.state === "starting" || rt.state === "stopping") {
     return {
       snapshot: fallbackSnapshot(
         ref,
@@ -51,7 +51,7 @@ export async function buildSessionSnapshot({ ref, mgr, log, isSubmitting, messag
     }
   }
 
-  if (rt.state !== "ready") {
+  if (rt.state !== "ready" || !rt.sdk) {
     return {
       snapshot: fallbackSnapshot(ref, workspaceName, "error", rt.err || "Workspace runtime is not ready.", isSubmitting()),
     }

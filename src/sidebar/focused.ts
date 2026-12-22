@@ -3,7 +3,7 @@ import type { SessionPanelRef } from "../bridge/types"
 import { EventHub } from "../core/events"
 import type { Client, FileDiff, SessionEvent, SessionInfo, SessionMessage, SessionStatus, Todo } from "../core/sdk"
 import { WorkspaceManager } from "../core/workspace"
-import { SessionPanelManager } from "../panel/provider"
+import type { SessionViewProvider } from "./session-view-provider"
 import { appendDelta, removePart, sortMessages, upsertMessage, upsertPart } from "../panel/provider/mutations"
 import { summarizeSubagentActivity } from "./subagent-activity"
 
@@ -47,11 +47,11 @@ export class FocusedSessionStore implements vscode.Disposable {
 
   constructor(
     private mgr: WorkspaceManager,
-    private panels: SessionPanelManager,
+    private sidebar: Pick<SessionViewProvider, "activeSession" | "onDidChangeActiveSession">,
     private events: EventHub,
     private out: vscode.OutputChannel,
   ) {
-    this.bag.push(this.panels.onDidChangeActiveSession((ref) => {
+    this.bag.push(this.sidebar.onDidChangeActiveSession((ref) => {
       if (sameRef(ref, this.ignoredNextActiveRef)) {
         this.ignoredNextActiveRef = undefined
         void this.focus(this.resolveRef())
@@ -97,7 +97,7 @@ export class FocusedSessionStore implements vscode.Disposable {
       }
     }))
 
-    this.activeRef = this.panels.activeSession()
+    this.activeRef = this.sidebar.activeSession()
     if (this.activeRef) {
       this.selectedRef = this.activeRef
     }

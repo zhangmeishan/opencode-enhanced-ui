@@ -1,5 +1,6 @@
 import type { AgentInfo, CommandInfo, FileDiff, FormatterStatus, LspStatus, McpResource, McpStatus, PermissionRequest, PromptFilePartInput, PromptSource, ProviderAuthMethod, ProviderInfo, QuestionRequest, SessionEvent, SessionInfo, SessionMessage, SessionStatus, Todo } from "../core/sdk"
 import type { DisplaySettings, PanelColorScheme, PanelTheme } from "../core/settings"
+import type { ComposerEditorPart, ImageAttachment } from "../panel/webview/app/state"
 
 export const SESSION_PANEL_VIEW_TYPE = "opencode-ui.session"
 
@@ -98,7 +99,20 @@ export type SessionPickerPayload = {
   items: SessionPickerItem[]
 }
 
+export type SidebarSessionState = {
+  generation: number
+  tabs: Array<{ id: string; title: string }>
+  active?: string
+  scrollTop?: number
+  renderedCount?: number
+  draft?: SessionDraft
+}
+
+export type SessionDraft = { parts: ComposerEditorPart[]; images: ImageAttachment[]; mode?: "normal" | "shell" }
+
 export type HostMessage =
+  | { type: "sidebarSessionTabs"; tabs: SidebarSessionState["tabs"] }
+  | { type: "insertExplorerFiles"; parts: ExplorerFilePart[] }
   | {
       type: "bootstrap"
       payload: SessionBootstrap
@@ -193,7 +207,13 @@ export type ComposerPromptPart =
       name: string
     }
 
+export type ExplorerFilePart = Extract<ComposerPromptPart, { type: "file" }>
+
 export type WebviewMessage =
+  | { type: "sidebarSessionDraft"; draft: SessionDraft }
+  | { type: "openSessionLink"; href: string }
+  | { type: "sidebarSessionScroll"; scrollTop: number; renderedCount: number }
+  | { type: "sidebarSessionTab"; action: "select" | "close"; id: string; scrollTop?: number; renderedCount: number }
   | {
       type: "ready"
     }

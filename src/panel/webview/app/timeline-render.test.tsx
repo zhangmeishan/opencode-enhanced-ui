@@ -14,7 +14,7 @@ function messageInfo(id: string, role: "user" | "assistant", extras?: Partial<Me
     sessionID: "session-1",
     role,
     time: {
-      created: 0,
+      created: role === "user" ? 1_735_689_600_000 : 0,
       completed: role === "assistant" ? 1 : undefined,
     },
     ...extras,
@@ -194,6 +194,30 @@ describe("Timeline user message rendering", () => {
 
     assert.equal(html.includes("You"), false)
     assert.equal(html.includes("oc-entryHeader"), false)
+  })
+
+  test("shows local dates and seconds for a prompt and reply across midnight", () => {
+    const sent = new Date(2025, 0, 31, 23, 59, 58).getTime()
+    const replied = sent + 5000
+    const html = renderToStaticMarkup(
+      <Timeline
+        bootstrapStatus="ready" compactSkillInvocations={true} diffMode="unified"
+        messages={[
+          sessionMessage(messageInfo("m1", "user", { time: { created: sent } }), [textPart("p1", "m1", "hello")]),
+          sessionMessage(messageInfo("m2", "assistant", { time: { created: replied, completed: replied + 1000 } }), [textPart("p2", "m2", "hi")]),
+        ]}
+        onCopyUserMessage={() => {}} onForkUserMessage={() => {}} onOpenFileAttachment={() => {}}
+        onPreviewImageAttachment={() => {}} onRedoSession={() => {}} onUndoUserMessage={() => {}}
+        showInternals={false} showThinking={true} skillCatalog={[]}
+        AgentBadge={({ name }) => <span>{name}</span>} CompactionDivider={() => <div>divider</div>}
+        EmptyState={({ title, text }) => <div>{title}:{text}</div>}
+        MarkdownBlock={({ content, className }) => <div className={className}>{content}</div>}
+        PartView={({ part }) => <div>{part.type}</div>}
+      />,
+    )
+    assert.deepEqual([...html.matchAll(/<time\b[^>]*>([^<]*)<\/time>/g)].map(match => match[1]), [
+      "2025-01-31 23:59:58", "2025-02-01 00:00:03",
+    ])
   })
 
   test("renders a message action bar for user messages", () => {
@@ -516,6 +540,7 @@ describe("Timeline user message rendering", () => {
             agent: "ultraworker",
             model: { providerID: "anthropic", modelID: "claude-opus-4.6" },
             time: { created: 0, completed: 42000 },
+            tokens: { input: 1200, output: 340, reasoning: 60, cache: { read: 500, write: 20 } },
           }), [textPart("p1", "m1", "Final output")]),
         ]}
         onCopyUserMessage={() => {}}
@@ -541,6 +566,11 @@ describe("Timeline user message rendering", () => {
     assert.equal(html.includes("ultraworker"), true)
     assert.equal(html.includes("anthropic/claude-opus-4.6"), true)
     assert.equal(html.includes("42s"), true)
+    assert.equal(html.includes("in 1,200"), true)
+    assert.equal(html.includes("out 340"), true)
+    assert.equal(html.includes("reasoning 60"), true)
+    assert.equal(html.includes("cache 520"), true)
+    assert.equal(html.includes("total 2,120"), true)
     assert.equal(html.includes('<section class="oc-turnMeta"'), false)
     assert.ok(html.indexOf("oc-assistantReplyMeta") < html.indexOf('aria-label="Copy"'))
     assert.equal(html.includes("oc-messageActionCopiedTip"), true)

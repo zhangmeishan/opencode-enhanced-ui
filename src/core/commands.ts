@@ -9,12 +9,11 @@ import type { WorkspaceRuntime } from "./server"
 import { parseSessionTagsInput, SessionTagStore } from "./session-tags"
 import { SessionStore } from "./session"
 import { displaySessionTitle, isDefaultNewSessionTitle } from "./session-titles"
-import { TabManager } from "./tabs"
 import { WorkspaceManager } from "./workspace"
-import { SessionPanelManager } from "../panel/provider"
-import { buildEditorSeed, buildExplorerSeed, type LaunchSeed } from "./launch-context"
+import { buildEditorSeed, buildExplorerSeed, explorerFilesForSession, type LaunchSeed } from "./launch-context"
 import { applySessionSearchCapabilityResult, CapabilityState, CapabilityStore, classifyCapabilityError, createEmptyCapabilities, type RuntimeCapabilities } from "./capabilities"
 import { SidebarProvider } from "../sidebar/provider"
+import type { SessionViewProvider } from "../sidebar/session-view-provider"
 import { buildSessionPickerPayload } from "../panel/provider/actions"
 
 type SessionActionRuntime = Pick<WorkspaceRuntime, "workspaceId" | "dir" | "name" | "state"> & {
@@ -57,12 +56,12 @@ export function commands(
   mgr: WorkspaceManager,
   sessions: SessionStore,
   out: vscode.OutputChannel,
-  tabs: TabManager,
-  panels: SessionPanelManager,
   capabilities: CapabilityStore,
   tags: SessionTagStore,
   tree: SidebarProvider,
+  sidebar: SessionViewProvider,
 ) {
+  const closeSession = (workspace: WorkspaceRef, sessionId: string) => sidebar.close({ ...workspace, sessionId })
   ctx.subscriptions.push(
     vscode.commands.registerCommand("opencode-ui.refresh", async () => {
       const folders = vscode.workspace.workspaceFolders ?? []
@@ -93,7 +92,7 @@ export function commands(
       await vscode.window.showErrorMessage(`OpenCode UI environment check failed on ${host}: ${result.message}`)
     }),
     vscode.commands.registerCommand("opencode-ui.copyImagePreview", async () => {
-      await panels.runImagePreviewCommand("copy")
+      await sidebar.runImagePreviewCommand("copy")
     }),
     vscode.commands.registerCommand("opencode-ui.copySelectedText", async (context?: { opencodeSelectedText?: string }) => {
       if (typeof context?.opencodeSelectedText === "string" && context.opencodeSelectedText) {
@@ -101,7 +100,7 @@ export function commands(
       }
     }),
     vscode.commands.registerCommand("opencode-ui.saveImagePreview", async () => {
-      await panels.runImagePreviewCommand("save")
+      await sidebar.runImagePreviewCommand("save")
     }),
     vscode.commands.registerCommand("opencode-ui.newSession", async (item?: WorkspaceItem) => {
       const rt = item?.runtime ?? firstRuntime(mgr)
@@ -131,33 +130,30 @@ export function commands(
         return
       }
 
-      const target = await acquireNewSessionTarget(rt, sessions, out)
-      await vscode.commands.executeCommand("opencode-ui.openSessionById", workspaceRef(rt), target.session.id, resolveNewSessionOpenColumn())
-      void cleanupStaleNewSessions(rt, target.stale, sessions, tabs, out)
+      try {
+        const session = await sessions.create(rt.workspaceId)
+        await sidebar.open({ ...workspaceRef(rt), sessionId: session.id }, session.title)
+      } catch (error) {
+        await vscode.window.showErrorMessage(`Could not open a new session in ${rt.name}: ${errorMessage(error)}`)
+      }
     }),
-    vscode.commands.registerCommand("opencode-ui.newSessionInPlace", async (current?: WorkspaceRef & { sessionId: string }) => {
+    vscode.commands.registerCommand("opencode-ui.newSessionInPlace", async (current?: WorkspaceRef) => {
       const rt = current ? mgr.get(current.workspaceId) : firstRuntime(mgr)
-
       if (!rt) {
         await vscode.window.showInformationMessage("Open a workspace folder first.")
         return
       }
-
       if (rt.state !== "ready") {
         await vscode.window.showErrorMessage(runtimeNotReadyMessage(rt))
         return
       }
-
-      const target = await acquireNewSessionTarget(rt, sessions, out)
-      const nextRef = { ...workspaceRef(rt), sessionId: target.session.id }
-
-      if (current) {
-        await panels.retarget(current, nextRef)
-      } else {
-        await panels.open(nextRef)
+      try {
+        const target = await acquireNewSessionTarget(rt, sessions, out, sidebar)
+        await sidebar.openInPlace({ ...workspaceRef(rt), sessionId: target.session.id }, target.session.title, current as (WorkspaceRef & { sessionId: string }) | undefined)
+        void cleanupStaleNewSessions(rt, target.stale, sessions, sidebar, out)
+      } catch (error) {
+        await vscode.window.showErrorMessage(`Could not open a new session in ${rt.name}: ${errorMessage(error)}`)
       }
-
-      void cleanupStaleNewSessions(rt, target.stale, sessions, tabs, out)
     }),
     vscode.commands.registerCommand("opencode-ui.restartWorkspaceServer", async (item?: WorkspaceItem) => {
       const rt = item?.runtime
@@ -191,13 +187,23 @@ export function commands(
     }),
     vscode.commands.registerCommand("opencode-ui.openSession", async (item?: SessionItem) => {
       if (!item) {
-        await vscode.window.showInformationMessage("Pick a session item first.")
+        const choices = mgr.list().filter(rt => rt.state === "ready").flatMap(rt =>
+          sessions.list(rt.workspaceId).map(session => ({
+            label: displaySessionTitle(session.title, session.id), description: rt.name, rt, session,
+          })),
+        )
+        if (!choices.length) {
+          await vscode.window.showInformationMessage("No OpenCode sessions available.")
+          return
+        }
+        const choice = await vscode.window.showQuickPick(choices, { placeHolder: "Open a session in the OpenCode sidebar" })
+        if (choice) await sidebar.open({ ...workspaceRef(choice.rt), sessionId: choice.session.id }, choice.session.title)
         return
       }
 
-      await tabs.openSession(workspaceRef(item.runtime), item.session, resolveNewSessionOpenColumn())
+      await sidebar.open({ ...workspaceRef(item.runtime), sessionId: item.session.id }, item.session.title)
     }),
-    vscode.commands.registerCommand("opencode-ui.openSessionById", async (workspace?: WorkspaceRef, sessionID?: string, viewColumn?: vscode.ViewColumn) => {
+    vscode.commands.registerCommand("opencode-ui.openSessionById", async (workspace?: WorkspaceRef, sessionID?: string) => {
       if (!workspace || !sessionID) {
         return
       }
@@ -219,7 +225,7 @@ export function commands(
         return
       }
 
-      await tabs.openSession(workspaceRef(rt), res.data, viewColumn ?? resolveNewSessionOpenColumn())
+      await sidebar.open({ ...workspaceRef(rt), sessionId: sessionID }, res.data.title)
     }),
     vscode.commands.registerCommand("opencode-ui.forkSessionMessage", async (current?: WorkspaceRef & { sessionId: string }, messageID?: string) => {
       if (!current || !messageID) {
@@ -246,7 +252,7 @@ export function commands(
         }
 
         void capabilities.getOrProbe(rt.workspaceId)
-        await tabs.openSession(workspaceRef(rt), forked, resolveNewSessionOpenColumn())
+        await sidebar.open({ ...workspaceRef(rt), sessionId: forked.id }, forked.title)
         void sessions.refresh(rt.workspaceId, true)
       } catch (error) {
         await vscode.window.showErrorMessage(`OpenCode fork failed for ${rt.name}: ${errorMessage(error)}`)
@@ -275,7 +281,7 @@ export function commands(
       await archiveSession({
         target,
         sessions,
-        closeSession: () => tabs.closeSession(workspaceRef(target.runtime), target.session.id),
+        closeSession: () => closeSession(workspaceRef(target.runtime), target.session.id),
         showWarningMessage: (message, options, ...items) => vscode.window.showWarningMessage(message, options, ...items),
         showInformationMessage: (message) => vscode.window.showInformationMessage(message),
         showErrorMessage: (message) => vscode.window.showErrorMessage(message),
@@ -290,7 +296,7 @@ export function commands(
         sessions,
         closeSession: () => {
           tree.removeSession(target.runtime.workspaceId, target.session.id)
-          return tabs.closeSession(workspaceRef(target.runtime), target.session.id)
+          return closeSession(workspaceRef(target.runtime), target.session.id)
         },
         showWarningMessage: (message, options, ...items) => vscode.window.showWarningMessage(message, options, ...items),
       })
@@ -347,15 +353,20 @@ export function commands(
       }
 
       const rt = mgr.get(current.workspaceId)
-      if (!rt || rt.state !== "ready") {
+      if (!rt || rt.state !== "ready" || !rt.sdk) {
         await vscode.window.showErrorMessage(runtimeNotReadyMessage(rt))
         return
       }
-
-      await panels.retarget(current, {
-        ...workspaceRef(rt),
-        sessionId: sessionID,
-      })
+      try {
+        const res = await rt.sdk.session.get({ sessionID, directory: rt.dir })
+        if (!res.data) {
+          await vscode.window.showInformationMessage("Session was not found.")
+          return
+        }
+        await sidebar.openInPlace({ ...workspaceRef(rt), sessionId: sessionID }, res.data.title, current)
+      } catch (error) {
+        await vscode.window.showErrorMessage(`Could not switch session in ${rt.name}: ${errorMessage(error)}`)
+      }
     }),
     vscode.commands.registerCommand("opencode-ui.sessionPickerAction", async (
       current?: WorkspaceRef & { sessionId: string },
@@ -420,7 +431,7 @@ export function commands(
         await archiveSession({
           target,
           sessions,
-          closeSession: () => tabs.closeSession(workspaceRef(target.runtime), target.session.id),
+          closeSession: () => closeSession(workspaceRef(target.runtime), target.session.id),
           showWarningMessage: (message, options, ...items) => vscode.window.showWarningMessage(message, options, ...items),
           showInformationMessage: (message) => vscode.window.showInformationMessage(message),
           showErrorMessage: (message) => vscode.window.showErrorMessage(message),
@@ -447,10 +458,10 @@ export function commands(
         return
       }
 
-      const target = await acquireNewSessionTarget(rt, sessions, out)
+      const target = await acquireNewSessionTarget(rt, sessions, out, sidebar)
       const ref = { ...workspaceRef(rt), sessionId: target.session.id }
-      await panels.open(ref, resolveNewSessionOpenColumn())
-      void cleanupStaleNewSessions(rt, target.stale, sessions, tabs, out)
+      await sidebar.open(ref, target.session.title)
+      void cleanupStaleNewSessions(rt, target.stale, sessions, sidebar, out)
     }),
     vscode.commands.registerCommand("opencode-ui.askSelection", async () => {
       const seed = seedFromActiveEditor("selection")
@@ -459,7 +470,7 @@ export function commands(
         return
       }
 
-      await openSeededSession(seed, mgr, sessions, panels, capabilities)
+      await openSeededSession(seed, mgr, sessions, sidebar, capabilities)
     }),
     vscode.commands.registerCommand("opencode-ui.askCurrentFile", async () => {
       const seed = seedFromActiveEditor("file")
@@ -468,7 +479,7 @@ export function commands(
         return
       }
 
-      await openSeededSession(seed, mgr, sessions, panels, capabilities)
+      await openSeededSession(seed, mgr, sessions, sidebar, capabilities)
     }),
     vscode.commands.registerCommand("opencode-ui.askExplorerFiles", async (item?: vscode.Uri, items?: vscode.Uri[]) => {
       const seed = seedFromExplorerSelection(item, items)
@@ -477,7 +488,18 @@ export function commands(
         return
       }
 
-      await openSeededSession(seed, mgr, sessions, panels, capabilities)
+      const active = sidebar.activeSession()
+      if (active) {
+        const runtime = mgr.get(active.workspaceId)
+        if (runtime?.state !== "ready" || !runtime.sdk) {
+          await vscode.window.showErrorMessage(runtimeNotReadyMessage(runtime))
+          return
+        }
+        await sidebar.insertExplorerFiles(active, explorerFilesForSession(seed, active.dir))
+        return
+      }
+
+      await openSeededSession(seed, mgr, sessions, sidebar, capabilities)
     }),
     vscode.commands.registerCommand("opencode-ui.searchWorkspaceSessions", async (item?: WorkspaceItem) => {
       const rt = item?.runtime
@@ -571,9 +593,9 @@ export function commands(
       tree.clearTagFilter(workspaceId)
     }),
     vscode.commands.registerCommand("opencode-ui.statusBarAction", async () => {
-      const active = panels.activeSession()
+      const active = sidebar.activeSession()
       if (active) {
-        await panels.open(active)
+        await sidebar.open(active)
         return
       }
 
@@ -585,13 +607,13 @@ export function commands(
         }
 
         void capabilities.getOrProbe(rt.workspaceId)
-        const target = await acquireNewSessionTarget(rt, sessions, out)
-        await panels.open({
+        const target = await acquireNewSessionTarget(rt, sessions, out, sidebar)
+        await sidebar.open({
           workspaceId: rt.workspaceId,
           dir: rt.dir,
           sessionId: target.session.id,
-        }, resolveNewSessionOpenColumn())
-        void cleanupStaleNewSessions(rt, target.stale, sessions, tabs, out)
+        }, target.session.title)
+        void cleanupStaleNewSessions(rt, target.stale, sessions, sidebar, out)
         return
       }
 
@@ -952,10 +974,12 @@ async function acquireNewSessionTarget(
   rt: WorkspaceRuntime,
   sessions: SessionStore,
   out: vscode.OutputChannel,
+  sidebar: SessionViewProvider,
 ) {
   await sessions.refresh(rt.workspaceId, true)
 
-  const currentSessions = sessions.list(rt.workspaceId)
+  const available = (session: SessionInfo) => !sidebar.has({ ...workspaceRef(rt), sessionId: session.id })
+  const currentSessions = sessions.list(rt.workspaceId).filter(available)
   const emptySessionIds = await loadEmptyNewSessionIds(rt, currentSessions, out)
   const existing = resolveReusableNewSession({
     sessions: currentSessions,
@@ -971,7 +995,7 @@ async function acquireNewSessionTarget(
   }
 
   const created = await sessions.create(rt.workspaceId)
-  const refreshed = sessions.list(rt.workspaceId)
+  const refreshed = sessions.list(rt.workspaceId).filter(available)
   const allSessions = refreshed.some((item) => item.id === created.id)
     ? refreshed
     : [created, ...refreshed]
@@ -993,13 +1017,13 @@ async function cleanupStaleNewSessions(
   rt: WorkspaceRuntime,
   stale: SessionInfo[],
   sessions: SessionStore,
-  tabs: TabManager,
+  sidebar: SessionViewProvider,
   out: vscode.OutputChannel,
 ) {
   for (const session of stale) {
+    if (sidebar.has({ ...workspaceRef(rt), sessionId: session.id })) continue
     try {
       await sessions.delete(rt.workspaceId, session.id)
-      tabs.closeSession(workspaceRef(rt), session.id)
     } catch (error) {
       out.appendLine(`[commands] failed to remove stale new session ${session.id} for ${rt.name}: ${errorMessage(error)}`)
     }
@@ -1042,7 +1066,7 @@ async function openSeededSession(
   seed: LaunchSeed,
   mgr: WorkspaceManager,
   sessions: SessionStore,
-  panels: SessionPanelManager,
+  sidebar: SessionViewProvider,
   capabilities: CapabilityStore,
 ) {
   const rt = mgr.get(seed.workspaceId)
@@ -1058,24 +1082,19 @@ async function openSeededSession(
   }
 
   void capabilities.getOrProbe(rt.workspaceId)
-  const target = resolveSeedSessionTarget({
-    workspaceId: rt.workspaceId,
-    activeSession: panels.activeSession(),
-    visibleSession: panels.visibleSession(rt.workspaceId),
-    recentSession: panels.recentSession(rt.workspaceId),
-  })
+  const target = sidebar.recentSession(rt.workspaceId)
 
   if (target) {
-    await panels.openWithSeed(target, seed.parts)
+    await sidebar.open(target, undefined, explorerFilesForSession(seed, target.dir))
     return
   }
 
   const session = await sessions.create(rt.workspaceId)
-  await panels.openWithSeed({
+  await sidebar.open({
     workspaceId: rt.workspaceId,
     dir: rt.dir,
     sessionId: session.id,
-  }, seed.parts, resolveNewSessionOpenColumn())
+  }, session.title, explorerFilesForSession(seed, rt.dir))
 }
 
 function errorMessage(error: unknown) {
@@ -1096,31 +1115,6 @@ function isSessionActionReady(
 
   void showErrorMessage(runtimeNotReadyMessage(target.runtime as WorkspaceRuntime))
   return false
-}
-
-export function resolveSeedSessionTarget(input: {
-  workspaceId: string
-  activeSession?: WorkspaceRef & { sessionId: string }
-  visibleSession?: WorkspaceRef & { sessionId: string }
-  recentSession?: WorkspaceRef & { sessionId: string }
-}) {
-  if (input.activeSession?.workspaceId === input.workspaceId) {
-    return input.activeSession
-  }
-
-  if (input.visibleSession?.workspaceId === input.workspaceId) {
-    return input.visibleSession
-  }
-
-  if (input.recentSession?.workspaceId === input.workspaceId) {
-    return input.recentSession
-  }
-
-  return undefined
-}
-
-export function resolveNewSessionOpenColumn() {
-  return vscode.ViewColumn.Beside
 }
 
 export async function forkSessionMessage(input: {

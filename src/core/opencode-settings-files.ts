@@ -112,6 +112,27 @@ function configEdits(before: OpenCodeConfig, after: OpenCodeConfig, prefix: stri
   })
 }
 
+export async function editGlobalSettings(dir: string, update: (config: OpenCodeConfig) => OpenCodeConfig) {
+  const files = await configFiles(dir, "global")
+  const before = files.reduce<OpenCodeConfig>((config, file) => mergeConfig(config, file.config), {})
+  const edits = configEdits(before, update(before))
+  const removals = edits.filter(({ value }) => value === undefined)
+  for (const file of files) {
+    const next = applyConfigEdits(file.text, removals)
+    if (next === file.text) continue
+    if (await read(file.file) !== file.text) throw new Error("配置已被其他窗口修改，请刷新后重试。")
+    await writeFile(file.file, next, { mode: 0o600 })
+  }
+  // Use the merge API only for changed values; JSON cannot encode deletions as undefined.
+  let patch: OpenCodeConfig = {}
+  for (const { keys, value } of edits) {
+    if (value === undefined) continue
+    const branch = keys.reduceRight<unknown>((child, key) => ({ [key]: child }), value)
+    patch = mergeConfig(patch, record(branch))
+  }
+  return { patch, removed: removals.length > 0 }
+}
+
 export async function editWorkspaceSettings(dir: string, update: (config: OpenCodeConfig) => OpenCodeConfig) {
   const files = await configFiles(dir, "workspace")
   const current = files.reduce<OpenCodeConfig>((config, file) => mergeConfig(config, file.config), {})

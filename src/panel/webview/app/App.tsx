@@ -1,5 +1,5 @@
 import React from "react"
-import type { ComposerPathResult, ComposerPromptPart, SessionBootstrap } from "../../../bridge/types"
+import type { ComposerPathResult, ComposerPromptPart, ExplorerFilePart, HostMessage, SessionBootstrap } from "../../../bridge/types"
 import type { QuestionRequest, SessionMessage } from "../../../core/sdk"
 import { ChildMessagesContext, ChildSessionsContext, WorkspaceDirContext } from "./contexts"
 import { answerKey, PermissionDock, QuestionDock, RetryStatus, SubagentFooter, SubagentNavigation } from "./docks"
@@ -27,7 +27,7 @@ import { composerEnterIntent, composerTabIntent, cycleAgentName, isShortcutTarge
 import { HIDDEN_CODEX_TODO_DOCK_STATE, nextCodexTodoDockState, sameCodexTodoDockState, type CodexTodoDockState } from "./codex-todo-dock-state"
 import { buildModelPickerRecoveryActions, buildModelPickerSections, ModelPicker } from "./model-picker"
 import { buildComposerHostMessage } from "./composer-submit"
-import { mergeRestoredComposerParts, restoredComposerCursor } from "./composer-seed"
+import { insertExplorerFileParts, mergeRestoredComposerParts, restoredComposerCursor } from "./composer-seed"
 import { activeChildSessionId } from "./session-navigation"
 import { captureCommandPromptInvocations, consumeFailedCommandPrompt, shouldTrackCommandPromptInvocation, type CommandPromptInvocation } from "./command-prompt"
 import { CodexTodoPopover } from "./codex-todo-popover"
@@ -37,6 +37,7 @@ import { composerRunningState } from "./composer-running-state"
 import { ComposerAgentToggle } from "./composer-agent-toggle"
 import { shouldDeferComposerInput } from "./composer-ime"
 import { copyImageToClipboard, ImagePreviewOverlay, saveImageFromPreview, type PreviewImage } from "./image-preview"
+import { parseAnchorFileReference } from "../renderers/FileRefText"
 import { buildThemePickerItems, ThemePicker, type ThemePickerItem } from "./theme-picker"
 import { resolveTranscriptHistoryMode, shouldAutoLoadEarlierMessages, transcriptHistoryScrollThreshold } from "./transcript-history"
 
@@ -48,8 +49,13 @@ declare global {
 
 declare function acquireVsCodeApi(): VsCodeApi
 
-const vscode = acquireVsCodeApi()
+const api = acquireVsCodeApi()
 const initialWebviewState = normalizeInitialWebviewState(window.__OPENCODE_INITIAL_STATE__)
+const sidebar = initialWebviewState.sidebar
+const vscode: VsCodeApi = sidebar ? {
+  ...api,
+  postMessage: (message) => api.postMessage({ ...Object(message), generation: sidebar.generation }),
+} : api
 const initialRef = initialWebviewState.sessionRef
 const persistedState = normalizePersistedState(vscode.getState<PersistedAppState | SessionBootstrap["sessionRef"]>())
 const fileRefStatus = new Map<string, boolean>()
@@ -65,8 +71,15 @@ function sameAutocompleteMatch(
 }
 
 export function App() {
-  const [state, setState] = React.useState(() => createInitialState(initialRef, persistedState, initialWebviewState.display))
-  const [composerMode, setComposerMode] = React.useState<ComposerMode>("normal")
+  const [state, setState] = React.useState(() => {
+    const initial = createInitialState(initialRef, persistedState, initialWebviewState.display)
+    if (!sidebar?.draft) return initial
+    const composerParts = ensureTextPart(sidebar.draft.parts)
+    const composerMentions = mentionsFromParts(composerParts)
+    return { ...initial, composerParts, composerMentions, draft: composerText(composerParts),
+      composerMentionAgentOverride: composerMentionAgentOverride(composerMentions), imageAttachments: sidebar.draft.images }
+  })
+  const [composerMode, setComposerMode] = React.useState<ComposerMode>(sidebar?.draft?.mode ?? "normal")
   const [composing, setComposing] = React.useState(false)
   const [composerFocused, setComposerFocused] = React.useState(false)
   const [escPending, setEscPending] = React.useState(false)
@@ -85,7 +98,10 @@ export function App() {
   const [skillPickerSelectedIndex, setSkillPickerSelectedIndex] = React.useState(0)
   const [codexTodoCollapsed, setCodexTodoCollapsed] = React.useState(false)
   const [codexTodoDock, setCodexTodoDock] = React.useState<CodexTodoDockState>(HIDDEN_CODEX_TODO_DOCK_STATE)
-  const [renderedMessageCount, setRenderedMessageCount] = React.useState(INITIAL_RENDERED_MESSAGE_COUNT)
+  const [renderedMessageCount, setRenderedMessageCount] = React.useState(sidebar?.renderedCount ?? INITIAL_RENDERED_MESSAGE_COUNT)
+  const [sidebarTabs, setSidebarTabs] = React.useState(sidebar?.tabs ?? [])
+  const [explorerFiles, setExplorerFiles] = React.useState<ExplorerFilePart[]>([])
+  const restoreScroll = React.useRef(sidebar?.scrollTop)
   const [loadingEarlierMessages, setLoadingEarlierMessages] = React.useState(false)
   const timelineRef = React.useRef<HTMLDivElement | null>(null)
   const composerRef = React.useRef<HTMLDivElement | null>(null)
@@ -262,6 +278,31 @@ export function App() {
   const timelineScroll = useTimelineScroll(timelineRef, [visibleTranscriptMessages, state.snapshot.submitting, state.snapshot.permissions, state.snapshot.questions])
   useModifierState()
 
+  React.useLayoutEffect(() => {
+    const node = timelineRef.current
+    if (!sidebar || !node || state.bootstrap.status !== "ready" || restoreScroll.current === undefined) return
+    node.scrollTop = restoreScroll.current
+    restoreScroll.current = undefined
+    node.dispatchEvent(new Event("scroll"))
+  }, [state.bootstrap.status, visibleTranscriptMessages])
+
+  React.useEffect(() => {
+    if (!sidebar) return
+    const onMessage = ({ data }: MessageEvent<HostMessage>) => {
+      if (data?.type === "sidebarSessionTabs") setSidebarTabs(data.tabs)
+    }
+    window.addEventListener("message", onMessage)
+    return () => window.removeEventListener("message", onMessage)
+  }, [])
+
+  React.useEffect(() => {
+    const node = timelineRef.current
+    if (!sidebar || !node || state.bootstrap.status !== "ready") return
+    const save = () => vscode.postMessage({ type: "sidebarSessionScroll", scrollTop: node.scrollTop, renderedCount: renderedMessageCount })
+    node.addEventListener("scroll", save, { passive: true })
+    return () => node.removeEventListener("scroll", save)
+  }, [renderedMessageCount, state.bootstrap.status])
+
   React.useEffect(() => {
     transcriptHistoryArmedRef.current = true
   }, [transcriptSessionKey])
@@ -358,7 +399,7 @@ export function App() {
         }
 
         if (previous.loadedCount === 0) {
-          return INITIAL_RENDERED_MESSAGE_COUNT
+          return sidebar?.renderedCount ?? INITIAL_RENDERED_MESSAGE_COUNT
         }
 
         return current >= previous.loadedCount ? loadedCount : current
@@ -583,6 +624,21 @@ export function App() {
     restoreComposerCursor(result.draft, restoredComposerCursor(parts))
   }, [restoreComposerCursor, setComposerState, state.composerParts])
 
+  const onInsertExplorerFiles = React.useCallback((parts: ExplorerFilePart[]) => {
+    setExplorerFiles((queued) => [...queued, ...parts])
+  }, [])
+
+  React.useEffect(() => {
+    const input = composerRef.current
+    if (!explorerFiles.length || !input?.isContentEditable) return
+    const { end } = getSelectionOffsets(input)
+    const next = insertExplorerFileParts(parseComposerEditor(input), explorerFiles, end)
+    setExplorerFiles([])
+    if (composerMode === "shell") setComposerMode("normal")
+    const result = setComposerState(next.parts)
+    restoreComposerCursor(result.draft, next.cursor)
+  }, [blocked, composerMode, explorerFiles, leaderPending, restoreComposerCursor, setComposerState, state.bootstrap.status])
+
   const onFocusComposer = React.useCallback(() => {
     window.setTimeout(() => {
       const input = composerRef.current
@@ -662,6 +718,7 @@ export function App() {
     onFocusComposer,
     onErrorMessage: onHostErrorMessage,
     onRestoreComposer,
+    onInsertExplorerFiles,
     onShellCommandSucceeded: exitShellMode,
     setPendingMcpActions,
     setState,
@@ -704,6 +761,10 @@ export function App() {
   React.useEffect(() => {
     vscode.setState(persistedPanelState)
   }, [persistedPanelState])
+
+  React.useLayoutEffect(() => {
+    if (sidebar?.active) vscode.postMessage({ type: "sidebarSessionDraft", draft: { parts: state.composerParts, images: state.imageAttachments, mode: composerMode } })
+  }, [state.composerParts, state.imageAttachments, composerMode])
 
   React.useEffect(() => {
     previousMessagesRef.current = []
@@ -1706,11 +1767,21 @@ export function App() {
   }, [])
 
   return (
+    <div className={sidebar ? "oc-sidebar-session" : "oc-editor-session"}>
+      {sidebar && <nav className="oc-sidebar-session-tabs" aria-label="OpenCode sessions">
+        {sidebarTabs.map(({ id, title }) => <div className="oc-sidebar-session-tab" key={id}>
+          <button type="button" aria-current={id === sidebar.active ? "true" : undefined} title={title}
+            onClick={() => selectSidebarTab("select", id)}>{title}</button>
+          <button type="button" aria-label={`Close ${title}`} onClick={() => selectSidebarTab("close", id)}>×</button>
+        </div>)}
+      </nav>}
+      {sidebar && !sidebar.active ? <p className="oc-sidebar-session-empty">暂无打开的 OpenCode 会话。</p> :
     <WorkspaceDirContext.Provider value={state.bootstrap.sessionRef.dir || ""}>
       <ChildMessagesContext.Provider value={state.snapshot.childMessages}>
         <ChildSessionsContext.Provider value={state.snapshot.childSessions}>
           <WebviewBindingsProvider fileRefStatus={fileRefStatus} vscode={vscode}>
-            <div className="oc-shell" data-oc-theme={panelTheme} data-oc-color={resolvePanelColorSchemeValue(state.snapshot.display.panelColorScheme)}>
+            <div className="oc-shell" data-oc-theme={panelTheme} data-oc-color={resolvePanelColorSchemeValue(state.snapshot.display.panelColorScheme)}
+              onClickCapture={openOutputLink} onAuxClickCapture={openOutputLink}>
               <main
                 ref={timelineRef}
                 className="oc-transcript"
@@ -2314,8 +2385,31 @@ export function App() {
           </WebviewBindingsProvider>
         </ChildSessionsContext.Provider>
       </ChildMessagesContext.Provider>
-    </WorkspaceDirContext.Provider>
+    </WorkspaceDirContext.Provider>}
+    </div>
   )
+
+  function selectSidebarTab(action: "select" | "close", id: string) {
+    vscode.postMessage({ type: "sidebarSessionTab", action, id, scrollTop: state.bootstrap.status === "ready" ? timelineRef.current?.scrollTop : undefined, renderedCount: renderedMessageCount })
+  }
+
+  function openOutputLink(event: React.MouseEvent<HTMLDivElement>) {
+    if (event.button > 1 || !(event.target instanceof Element)) return
+    const link = event.target.closest("a[href]")
+    if (!(link instanceof HTMLAnchorElement)) return
+    const href = link.getAttribute("href")?.trim()
+    if (!href || href.startsWith("#")) return
+    event.preventDefault()
+    event.stopPropagation()
+
+    // Markdown auto-links some bare filenames as websites; respect explicit URLs.
+    const file = link.dataset.autoFile ? parseAnchorFileReference(href, link.textContent ?? "") : undefined
+    if (file && fileRefStatus.get(file.key) !== false) {
+      vscode.postMessage({ type: "openSessionLink", href: file.filePath + (file.line ? `:${file.line}` : "") })
+    } else {
+      vscode.postMessage({ type: "openSessionLink", href })
+    }
+  }
 }
 
 function visibleUserMessageText(message: SessionMessage) {
@@ -2351,6 +2445,7 @@ function normalizeInitialWebviewState(value: InitialWebviewState | SessionBootst
     return {
       sessionRef: maybe.sessionRef || null,
       display: maybe.display,
+      sidebar: maybe.sidebar,
     }
   }
 

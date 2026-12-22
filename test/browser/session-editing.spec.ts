@@ -60,6 +60,19 @@ test("undoes and redoes typing without changing the session", async ({ page }) =
   expect(actions).toEqual([])
 })
 
+test("passes clicked output links to the host without leaving the conversation", async ({ page }) => {
+  const urls = ["https://example.test/download?file=report.pdf", "reports/report%20final.pdf", "sandbox:/mnt/data/report.pdf", "file:///workspace/report.md#L3", "mailto:team@example.test"]
+  await page.evaluate(({ snapshot: data, urls }) => {
+    data.messages[0].parts[0] = { id: "part-assistant-1", type: "text", messageID: "message-1", sessionID: "session-1",
+      text: urls.map((url, i) => `[Output ${i}](${url})`).join("\n\n") }
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "snapshot", payload: data } }))
+  }, { snapshot, urls })
+  for (let i = 0; i < urls.length; i += 1) await page.getByRole("link", { name: `Output ${i}` }).click()
+  const actions = await page.evaluate(() => (window as unknown as { postedMessages: Array<{ type: string }> }).postedMessages.filter(message => message.type === "openSessionLink"))
+  expect(actions).toEqual(urls.map(href => ({ type: "openSessionLink", href })))
+  await expect(page.locator(".oc-composerInput")).toBeVisible()
+})
+
 test("keeps consecutive typing edits and clears history when switching sessions", async ({ page }) => {
   const input = page.locator(".oc-composerInput")
   await input.pressSequentially("abc")
@@ -121,6 +134,25 @@ test("restores deleted file references and their line ranges", async ({ page }) 
   await expect(pill).toHaveAttribute("data-start-line", "2")
   await expect(pill).toHaveAttribute("data-end-line", "5")
 })
+
+for (const [position, expected] of [[8, "Explain @src/app.ts this next"], [null, "@src/app.ts Explain this next"]] as const) {
+  test(`inserts Explorer file references ${position === null ? "at the start without a caret" : "at the composer caret"}`, async ({ page }) => {
+    const input = page.locator(".oc-composerInput")
+    await input.fill("Explain this next")
+    await input.evaluate((node, offset) => {
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      if (offset === null) (node as HTMLElement).blur()
+      else selection.collapse(node.firstChild!, offset)
+      window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "insertExplorerFiles", parts: [{ type: "file", path: "src/app.ts", kind: "file", source: { value: "@src/app.ts", start: 0, end: 11 } }] },
+      }))
+    }, position)
+    await expect(input.locator('[data-path="src/app.ts"]')).toHaveCount(1)
+    await expect(input).toHaveText(expected)
+    await expect(input).toBeFocused()
+  })
+}
 
 test("copies arbitrary transcript selections with shortcuts, Copy events, and context data", async ({ page }) => {
   const paragraph = page.locator(".oc-transcript p").first()

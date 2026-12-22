@@ -1,13 +1,14 @@
 import * as vscode from "vscode"
-import type { SessionPanelRef } from "../bridge/types"
+import type { SessionPanelRef, SidebarSessionState } from "../bridge/types"
 import { getDisplaySettings } from "../core/settings"
 
-export function sessionPanelHtml(webview: vscode.Webview, extensionUri: vscode.Uri, ref?: SessionPanelRef) {
+export function sessionPanelHtml(webview: vscode.Webview, extensionUri: vscode.Uri, ref?: SessionPanelRef, sidebar?: SidebarSessionState) {
   const nonce = nonceText()
   const initialState = JSON.stringify({
     sessionRef: ref ?? null,
     display: getDisplaySettings(),
-  })
+    sidebar,
+  }).replace(/</g, "\\u003c")
   const scriptUri = assetUri(webview, extensionUri, "panel-webview.js")
   const styleUri = assetUri(webview, extensionUri, "panel-webview.css")
 
